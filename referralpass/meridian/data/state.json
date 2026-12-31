@@ -1,0 +1,242 @@
+{
+ "transfers": {
+  "TR-ec584bf4": {
+   "id": "TR-ec584bf4",
+   "patientRef": "SIM-PAT-001",
+   "approvedBy": "Dr N",
+   "service": "neurosurgery",
+   "bed": "icu",
+   "urgency": "high",
+   "consentRef": "C-1",
+   "report": "note",
+   "status": "accepted",
+   "receipt": {
+    "requestId": "TR-ec584bf4",
+    "service": "neurosurgery",
+    "bed": "icu",
+    "capacityRef": "CAP-1798720176551",
+    "authorisedBy": "Dr M. Demo",
+    "acceptedAt": 1798720215168,
+    "validUntil": 1798722015168,
+    "reservation": "demo ledger hold"
+   }
+  }
+ },
+ "audit": [
+  {
+   "at": "2026-12-31T12:24:31.501Z",
+   "event": "message.verified",
+   "detail": {
+    "id": "TR-ec584bf4",
+    "type": "transfer.request"
+   },
+   "prev": "",
+   "hash": "2f49e3af72b2da6db64e908af016dd8a6684d9455b21d0e96ec6b12fca9282a5"
+  },
+  {
+   "at": "2026-12-31T12:24:31.502Z",
+   "event": "transfer.awaiting_clinician",
+   "detail": {
+    "id": "TR-ec584bf4"
+   },
+   "prev": "2f49e3af72b2da6db64e908af016dd8a6684d9455b21d0e96ec6b12fca9282a5",
+   "hash": "cc7ea81ca2af2bd164928c690624126e0c122cc557cd79e2371142381964b60d"
+  },
+  {
+   "at": "2026-12-31T12:24:31.502Z",
+   "event": "capacity.checked",
+   "detail": {
+    "id": "TR-ec584bf4",
+    "bed": "icu",
+    "result": "unknown"
+   },
+   "prev": "cc7ea81ca2af2bd164928c690624126e0c122cc557cd79e2371142381964b60d",
+   "hash": "ad005865b53378a019c6384efaea087eff7bfb4bd951da70155f50d318254cfb"
+  },
+  {
+   "at": "2026-12-31T12:28:54.259Z",
+   "event": "action.refused",
+   "detail": {
+    "id": "TR-ec584bf4",
+    "action": "/api/decide",
+    "reason": "specialist not confirmed"
+   },
+   "prev": "ad005865b53378a019c6384efaea087eff7bfb4bd951da70155f50d318254cfb",
+   "hash": "a1c267613f08f372f1624cff1e12b0667fbcdf6578190eedfe556a20da52ca98"
+  },
+  {
+   "at": "2026-12-31T12:28:57.782Z",
+   "event": "action.refused",
+   "detail": {
+    "id": "TR-ec584bf4",
+    "action": "/api/decide",
+    "reason": "specialist not confirmed"
+   },
+   "prev": "a1c267613f08f372f1624cff1e12b0667fbcdf6578190eedfe556a20da52ca98",
+   "hash": "e7ab61a2ffc8ddedd7e630c0d84b46ad1d0da56182466b3717eafa70aa4d136b"
+  },
+  {
+   "at": "2026-12-31T12:29:08.626Z",
+   "event": "action.refused",
+   "detail": {
+    "id": "TR-ec584bf4",
+    "action": "/api/decide",
+    "reason": "specialist not confirmed"
+   },
+   "prev": "e7ab61a2ffc8ddedd7e630c0d84b46ad1d0da56182466b3717eafa70aa4d136b",
+   "hash": "50e65415e325668f833d6d47becbbb71c9bc74111ebc679b16e6444c72a90036"
+  },
+  {
+   "at": "2026-12-31T12:29:09.292Z",
+   "event": "action.refused",
+   "detail": {
+    "id": "TR-ec584bf4",
+    "action": "/api/decide",
+    "reason": "specialist not confirmed"
+   },
+   "prev": "50e65415e325668f833d6d47becbbb71c9bc74111ebc679b16e6444c72a90036",
+   "hash": "a41009032a9149ec4927c8ce8775b54c55cef687614462caa97dc13e01457913"
+  },
+  {
+   "at": "2026-12-31T12:29:09.459Z",
+   "event": "action.refused",
+   "detail": {
+    "id": "TR-ec584bf4",
+    "action": "/api/decide",
+    "reason": "specialist not confirmed"
+   },
+   "prev": "a41009032a9149ec4927c8ce8775b54c55cef687614462caa97dc13e01457913",
+   "hash": "9e56a624be0f01738b934a605fc84f178345d33f82c35999e8700bfe5689b468"
+  },
+  {
+   "at": "2026-12-31T12:29:09.630Z",
+   "event": "action.refused",
+   "detail": {
+    "id": "TR-ec584bf4",
+    "action": "/api/decide",
+    "reason": "specialist not confirmed"
+   },
+   "prev": "9e56a624be0f01738b934a605fc84f178345d33f82c35999e8700bfe5689b468",
+   "hash": "6ff2cf75d2ebe94498f0fe8cb1f021304fac560ba1a8e49bc8a028e082be6dc1"
+  },
+  {
+   "at": "2026-12-31T12:29:36.551Z",
+   "event": "capacity.verified",
+   "detail": {
+    "bed": "icu",
+    "free": 1
+   },
+   "prev": "6ff2cf75d2ebe94498f0fe8cb1f021304fac560ba1a8e49bc8a028e082be6dc1",
+   "hash": "c8f387de9fe63b0721067f62b4df94746019b375f7e68a058011f4cfe1240ace"
+  },
+  {
+   "at": "2026-12-31T12:29:36.564Z",
+   "event": "transfer.accepted",
+   "detail": {
+    "id": "TR-ec584bf4",
+    "clinician": "Dr M. Demo"
+   },
+   "prev": "c8f387de9fe63b0721067f62b4df94746019b375f7e68a058011f4cfe1240ace",
+   "hash": "e25ab15137e32ad5747e1d1d407a95b159e4c4844b9b876fffd93473180bd1bb"
+  },
+  {
+   "at": "2026-12-31T12:29:36.621Z",
+   "event": "message.verified",
+   "detail": {
+    "id": "TR-ec584bf4",
+    "type": "transfer.ack"
+   },
+   "prev": "e25ab15137e32ad5747e1d1d407a95b159e4c4844b9b876fffd93473180bd1bb",
+   "hash": "75bcc142ad7d53485c0f9753cf6fc3ac3fc4dcd2a6d39efdb53850ba92629cf2"
+  },
+  {
+   "at": "2026-12-31T12:29:36.621Z",
+   "event": "acceptance.acknowledged",
+   "detail": {
+    "id": "TR-ec584bf4"
+   },
+   "prev": "75bcc142ad7d53485c0f9753cf6fc3ac3fc4dcd2a6d39efdb53850ba92629cf2",
+   "hash": "ceb7c083a58f4ac3216ea9b13b533e5d4c6bf6b99fab46e8764a84f30d11e0d3"
+  },
+  {
+   "at": "2026-12-31T12:30:15.168Z",
+   "event": "transfer.accepted",
+   "detail": {
+    "id": "TR-ec584bf4",
+    "clinician": "Dr M. Demo"
+   },
+   "prev": "ceb7c083a58f4ac3216ea9b13b533e5d4c6bf6b99fab46e8764a84f30d11e0d3",
+   "hash": "28e4815ff522b331d3705a1e242397bdae9621a0c18c644e5ae911922e344782"
+  },
+  {
+   "at": "2026-12-31T12:30:15.637Z",
+   "event": "message.verified",
+   "detail": {
+    "id": "TR-ec584bf4",
+    "type": "transfer.ack"
+   },
+   "prev": "28e4815ff522b331d3705a1e242397bdae9621a0c18c644e5ae911922e344782",
+   "hash": "32d31fe1fa5e40b64ddd09c2b3f33791f90c8143825dd36cbfc1c5030b0fefb1"
+  },
+  {
+   "at": "2026-12-31T12:30:15.637Z",
+   "event": "acceptance.acknowledged",
+   "detail": {
+    "id": "TR-ec584bf4"
+   },
+   "prev": "32d31fe1fa5e40b64ddd09c2b3f33791f90c8143825dd36cbfc1c5030b0fefb1",
+   "hash": "141aca80638fe5b3c02f36446d44d1caa9c782009f08d27cd3685ed554f51959"
+  }
+ ],
+ "seen": {
+  "2561c952-3f35-4ed9-b5fd-a874e7f52d9d": 1798720215634,
+  "80ba0a7b-6c43-4fe7-b98f-2ca12a242e82": 1798720215637,
+  "466163cf-4d6d-40f1-afc3-329d00838157": 1798720218631,
+  "0cc8ad93-0281-4c90-9776-5afcf061b4e6": 1798720221635,
+  "fbb83c75-0557-4c80-8a8e-94141005bdbe": 1798720224666,
+  "b16c2de0-b50d-4794-bce6-10ac24a140d9": 1798720227649,
+  "0a0d76c1-c2f7-463e-9852-e1409fb6e19d": 1798720230653,
+  "a9569e0e-aabe-49b4-aa51-55a9b99dae71": 1798720233645,
+  "82a8cd00-adc0-4b6b-8dc2-2ea4029f3bc1": 1798720236649,
+  "45d74702-8bb3-4852-a127-e7f4c0e5d2a6": 1798720239650,
+  "e2af513e-2ae1-4b53-8207-27ef9be0fc09": 1798720242652,
+  "bf4b50a1-345b-471b-b42d-0fcff9a58ab3": 1798720245650,
+  "60dc9867-c991-4646-b4c2-e0e4b91b65f2": 1798720248650,
+  "ba6a0107-d07b-4966-8ac8-85efb303747c": 1798720251652,
+  "fc6d6690-ac6d-49c5-83d5-db2fa120dc96": 1798720254657,
+  "bf862773-815d-4de9-be28-ab947322cdb9": 1798720257657,
+  "64efe301-3a25-48c7-b9ff-98088f8b26cc": 1798720260654,
+  "df4de831-d150-464c-8da4-6126a637cb6f": 1798720263655,
+  "48decf01-642b-4818-8642-daf1a910d359": 1798720266658,
+  "8c97be19-4519-4a0e-96b2-ebb5cbdf6d6e": 1798720269657,
+  "755c5fa1-6cb7-4320-8f11-b3fc566af6ae": 1798720272660,
+  "f036e84b-4a09-47b8-b738-9da4b20ce53e": 1798720275663,
+  "607dc2c8-2a39-42e1-baf4-9fca3e8deccd": 1798720278664,
+  "e8fab343-575b-4e9c-9ee9-3e76d5a96133": 1798720281663,
+  "348aa5a3-784e-4768-bc55-c5766787c974": 1798720284663,
+  "d1abd7a2-9951-469b-8559-653d9cdf815d": 1798720287661,
+  "43a7e9e1-e1bf-489d-947b-6e0a6bb572d6": 1798720290663,
+  "846d9c46-751f-42c5-a1b7-f490189c9214": 1798720293669,
+  "1f70ab94-521d-45f4-86b4-b7e00901183d": 1798720296683,
+  "cffc66a4-a7ec-4044-ac5c-1217cb7ac1b3": 1798720299670,
+  "d00c4112-284f-44ae-93fb-b8e407208ca2": 1798720302673,
+  "5210e6b1-08f4-4bbc-b3e5-9880bdab9a75": 1798720305671,
+  "2e7bb6a0-a942-49a0-95b4-bed2bdaa7d20": 1798720308670,
+  "a0059f89-a8ac-4024-9db9-b707d14305f9": 1798720311671,
+  "c7836850-4510-4f73-95c4-7c587ef2fb6d": 1798720314671,
+  "83caf786-2646-496f-89a2-dfff9ff284be": 1798720317675,
+  "26428a7b-34fd-418b-98dd-385ce2669216": 1798720320675,
+  "42ecfc78-f597-4520-8fab-14567f50a220": 1798720323680,
+  "c6c9b297-c955-4cac-8f90-e3a139d4a1e7": 1798720326682,
+  "f94345f6-3ca2-4de9-bc04-9f6de3c52923": 1798720329682,
+  "5efaeabb-03a2-4003-9c7f-7c189ab1b3b4": 1798720332682
+ },
+ "capacity": {
+  "icu": {
+   "free": 1,
+   "at": 1798720176551,
+   "ref": "CAP-1798720176551"
+  },
+  "general": {}
+ }
+}

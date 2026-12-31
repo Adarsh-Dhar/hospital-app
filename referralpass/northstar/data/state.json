@@ -1,0 +1,174 @@
+{
+ "transfers": {
+  "TR-ec584bf4": {
+   "patientRef": "SIM-PAT-001",
+   "approvedBy": "Dr N",
+   "service": "neurosurgery",
+   "bed": "icu",
+   "urgency": "high",
+   "consentRef": "C-1",
+   "report": "note",
+   "id": "TR-ec584bf4",
+   "status": "accepted",
+   "missing": [],
+   "receipt": {
+    "requestId": "TR-ec584bf4",
+    "service": "neurosurgery",
+    "bed": "icu",
+    "capacityRef": "CAP-1798720176551",
+    "authorisedBy": "Dr M. Demo",
+    "acceptedAt": 1798720215168,
+    "validUntil": 1798722015168,
+    "reservation": "demo ledger hold"
+   },
+   "ackedAt": 1798720215168,
+   "proof": {
+    "from": "http://localhost:4002",
+    "to": "http://localhost:4001",
+    "type": "transfer.state",
+    "body": {
+     "id": "TR-ec584bf4",
+     "status": "accepted",
+     "missing": [],
+     "receipt": {
+      "requestId": "TR-ec584bf4",
+      "service": "neurosurgery",
+      "bed": "icu",
+      "capacityRef": "CAP-1798720176551",
+      "authorisedBy": "Dr M. Demo",
+      "acceptedAt": 1798720215168,
+      "validUntil": 1798722015168,
+      "reservation": "demo ledger hold"
+     }
+    },
+    "at": 1798720215634,
+    "nonce": "05a90fa8-09ba-4690-8755-fc8b5b21ead6",
+    "re": "2561c952-3f35-4ed9-b5fd-a874e7f52d9d",
+    "sig": "Is/iXNZQoG8gVSCGzkYNMtOd+bDHL7Dz89JOnthHXLVZTEUpH+2nAdoDNTbOnhP4RD2eqfCliwZGuBNxjSdUDw=="
+   }
+  }
+ },
+ "audit": [
+  {
+   "at": "2026-12-31T12:24:31.256Z",
+   "event": "action.refused",
+   "detail": {
+    "action": "/api/request",
+    "reason": "approvedBy is required"
+   },
+   "prev": "",
+   "hash": "f6480ce5d914c197fc6af042aae090969dd9fdb02e0eb2f1277ba4c474870bda"
+  },
+  {
+   "at": "2026-12-31T12:24:31.409Z",
+   "event": "request.approved",
+   "detail": {
+    "id": "TR-ec584bf4",
+    "by": "Dr N"
+   },
+   "prev": "f6480ce5d914c197fc6af042aae090969dd9fdb02e0eb2f1277ba4c474870bda",
+   "hash": "8f43db73f4509d25ce3c350a8470660b7ea01215ebeca45601fd4c55e2108ac8"
+  },
+  {
+   "at": "2026-12-31T12:24:31.409Z",
+   "event": "discovery.ok",
+   "detail": {
+    "id": "TR-ec584bf4",
+    "receiver": "Meridian Regional Specialist",
+    "services": [
+     "neurosurgery",
+     "cardiology",
+     "trauma"
+    ],
+    "protocol": "referralpass/0.1"
+   },
+   "prev": "8f43db73f4509d25ce3c350a8470660b7ea01215ebeca45601fd4c55e2108ac8",
+   "hash": "21d25f0fd697c07021bb216c08be782f71343a3cc0fb805f4404df8df1ec1a14"
+  },
+  {
+   "at": "2026-12-31T12:24:31.415Z",
+   "event": "message.sent",
+   "detail": {
+    "id": "TR-ec584bf4",
+    "type": "transfer.request",
+    "body": {
+     "patientRef": "SIM-PAT-001",
+     "approvedBy": "Dr N",
+     "service": "neurosurgery",
+     "bed": "icu",
+     "urgency": "high",
+     "consentRef": "C-1",
+     "report": "note",
+     "id": "TR-ec584bf4"
+    }
+   },
+   "prev": "21d25f0fd697c07021bb216c08be782f71343a3cc0fb805f4404df8df1ec1a14",
+   "hash": "5bc8d43ed9d22171dee1f2276238ec529585dc383ec9bf3968711f10d7f5c7f9"
+  },
+  {
+   "at": "2026-12-31T12:24:31.506Z",
+   "event": "status.awaiting_clinician",
+   "detail": {
+    "id": "TR-ec584bf4",
+    "sig": "I6QMQLV16CdmAuanXHUeZ/FIqA14Rl/RkksF4a0l133xCc4zjnwotGL8op7zIUPGNLHd6oTX2iH1S2dBMBOnBQ=="
+   },
+   "prev": "5bc8d43ed9d22171dee1f2276238ec529585dc383ec9bf3968711f10d7f5c7f9",
+   "hash": "9cdd73ccb5e6b4377065cc53fcec0d91dc360f473dc46cdd697e9f43fe819768"
+  },
+  {
+   "at": "2026-12-31T12:29:36.620Z",
+   "event": "status.accepted",
+   "detail": {
+    "id": "TR-ec584bf4",
+    "sig": "4F8CQac4W2CFIN9tYEe7pGSkC+yaWiZavgxF5POAhh9L92/DkYDR7IO5+KcCI6NQHnwcxR+9XQ5sZV4hgTbJBg=="
+   },
+   "prev": "9cdd73ccb5e6b4377065cc53fcec0d91dc360f473dc46cdd697e9f43fe819768",
+   "hash": "f2c831ddbcfbcb57cfa1adcec3ce07da99b47a6dc07468aa9b7613a0e9a69120"
+  },
+  {
+   "at": "2026-12-31T12:29:36.620Z",
+   "event": "message.sent",
+   "detail": {
+    "id": "TR-ec584bf4",
+    "type": "transfer.ack",
+    "body": {
+     "id": "TR-ec584bf4"
+    }
+   },
+   "prev": "f2c831ddbcfbcb57cfa1adcec3ce07da99b47a6dc07468aa9b7613a0e9a69120",
+   "hash": "c988d13d5fd84006d141e190e5312b51263bc139a27c1b9e1451296af09c7a12"
+  },
+  {
+   "at": "2026-12-31T12:29:36.623Z",
+   "event": "acceptance.verified",
+   "detail": {
+    "id": "TR-ec584bf4"
+   },
+   "prev": "c988d13d5fd84006d141e190e5312b51263bc139a27c1b9e1451296af09c7a12",
+   "hash": "147a865ad7ca7bbcc7e6a0232daca253b49cbc770a35bc18b9b85afd0fb241e9"
+  },
+  {
+   "at": "2026-12-31T12:30:15.636Z",
+   "event": "message.sent",
+   "detail": {
+    "id": "TR-ec584bf4",
+    "type": "transfer.ack",
+    "body": {
+     "id": "TR-ec584bf4"
+    }
+   },
+   "prev": "147a865ad7ca7bbcc7e6a0232daca253b49cbc770a35bc18b9b85afd0fb241e9",
+   "hash": "0bf938cc17884498c125fd4cc4e44ea22a027d2c20c634bbe379285b3b568c23"
+  },
+  {
+   "at": "2026-12-31T12:30:15.639Z",
+   "event": "acceptance.verified",
+   "detail": {
+    "id": "TR-ec584bf4"
+   },
+   "prev": "0bf938cc17884498c125fd4cc4e44ea22a027d2c20c634bbe379285b3b568c23",
+   "hash": "2ec9f94dc6e8dde45ebc1b87c2d061bf94d8c9bcfbd5f1dfcbca19b2a1d04370"
+  }
+ ],
+ "seen": {}
+}

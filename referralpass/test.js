@@ -1,0 +1,27 @@
+const {spawn}=require('child_process'),assert=require('assert'),fs=require('fs'),os=require('os'),path=require('path');
+const wait=ms=>new Promise(r=>setTimeout(r,ms)),procs=[];
+const start=(d,port,peer)=>procs.push(spawn('node',[path.join(__dirname,d,'server.js')],{env:{...process.env,PORT:port,PEER_URL:`http://localhost:${peer}`,STAFF_KEY:'t',DATA_DIR:fs.mkdtempSync(path.join(os.tmpdir(),'r-')),POLL_MS:'200'},stdio:'ignore'}));
+const call=async(port,p,b)=>{const r=await fetch(`http://localhost:${port}${p}`,{method:b?'POST':'GET',headers:{'x-staff-key':'t'},body:b&&JSON.stringify(b)});return{ok:r.ok,...await r.json()}};
+const status=async id=>(await call(4101,'/api/state')).transfers.find(t=>t.id===id).status;
+const req={patientRef:'SIM-PAT-001',approvedBy:'Dr N',service:'neurosurgery',bed:'icu',urgency:'high',consentRef:'C-1',report:''};
+const decide=(id,action,x={})=>call(4102,'/api/decide',{id,action,clinician:'Dr M',specialistConfirmed:true,reason:'test',...x});
+(async()=>{try{
+  start('northstar',4101,4102);await wait(600);
+  const {id}=await call(4101,'/api/request',req);assert.equal(await status(id),'sending');
+  start('meridian',4102,4101);await wait(1200);assert.equal(await status(id),'needs_info','retry after outage');
+  await call(4101,'/api/info',{id,consentRef:'C-1',report:'synthetic CT note'});
+  assert(!(await decide(id,'accept')).ok,'unknown capacity');
+  await call(4102,'/api/capacity',{bed:'icu',free:1});
+  assert((await decide(id,'accept')).ok);await wait(600);
+  const second=await call(4101,'/api/request',{...req,patientRef:'SIM-PAT-002',report:'note'});
+  assert(!(await decide(second.id,'accept')).ok,'held bed cannot be promised twice');
+  assert((await decide(second.id,'reject')).ok);
+  const dp=await call(4101,'/api/depart',{id,etaMinutes:10});assert(dp.ok,'depart '+dp.error);
+  const e=await call(4101,'/api/eta',{id,etaMinutes:65});assert(e.warning,'delay warning '+JSON.stringify(e)+await status(id));
+  assert((await decide(id,'revoke')).ok);await wait(600);assert.equal(await status(id),'revoked');
+  assert((await decide(id,'accept')).ok);assert((await decide(id,'arrive')).ok);assert((await decide(id,'handover')).ok);
+  await wait(600);assert.equal(await status(id),'handed_over');
+  assert.equal(await status(second.id),'rejected');
+  const log=(await call(4102,'/api/state'));assert(log.auditIntact);assert.equal(log.transfers.length,2);
+  console.log('All checks passed');
+}finally{procs.forEach(p=>p.kill())}})().catch(e=>{console.error(e.message);process.exitCode=1});
