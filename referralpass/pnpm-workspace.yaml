@@ -1,0 +1,10 @@
+packages:
+  - "packages/*"
+  - "northstar"
+  - "meridian"
+  - "console"
+
+fetchTimeout: 600000
+fetchRetries: 5
+fetchRetryMintimeout: 15000
+fetchRetryMaxtimeout: 120000

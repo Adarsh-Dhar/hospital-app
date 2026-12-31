@@ -1,0 +1,18 @@
+{
+  "protocol": "nsdeploy-link/v1",
+  "exports": [
+    {
+      "network": "meridian_network",
+      "front_man": "meridian_assistant",
+      "aliases": [
+        "meridian_network",
+        "meridian_assistant"
+      ],
+      "url": "meridian_network"
+    }
+  ],
+  "imports": [],
+  "link_updates": {
+    "mode": "browser-local"
+  }
+}

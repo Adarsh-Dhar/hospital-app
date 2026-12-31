@@ -1,0 +1,83 @@
+{
+  "brand": "Northstar Assistant",
+  "networks": [
+    {
+      "name": "northstar_network",
+      "front_man": "northstar_assistant",
+      "hocon": "./northstar_network.network.json",
+      "description": "Ask about patient transfer status, send transfer requests to Meridian, fill in missing details, and report travel updates.",
+      "tags": [
+        "agentified-website"
+      ],
+      "sample_queries": [
+        "What transfers are in progress right now?",
+        "Send a transfer request for SIM-PAT-002 needing neurosurgery and an ICU bed, urgent.",
+        "What does Meridian need before it accepts a transfer?",
+        "Report that an en-route transfer is delayed by 45 minutes.",
+        "Can you admit the patient at Northstar yourself?"
+      ]
+    }
+  ],
+  "llm_router": {
+    "base_url": "https://api.otari.ai/api/v1",
+    "mock": false,
+    "byok_router": "https://api.otari.ai/api/v1"
+  },
+  "allowed_peers": [
+    "http://localhost:4002"
+  ],
+  "peer_policy": {
+    "mode": "closed",
+    "deny_origins": [],
+    "note": "Calls only the partner sites in allowed_peers, after the visitor agrees, plus page-local actions."
+  },
+  "agent_mcp": {
+    "protocol": "nsdeploy-agent-mcp/v1",
+    "network": "northstar_network",
+    "front_man": "northstar_assistant",
+    "available": false,
+    "reason": "This is a static bundle; a public MCP facade requires an application host."
+  },
+  "theme": {
+    "primary": "#1d5fa8"
+  },
+  "linking": {
+    "protocol": "nsdeploy-link/v1",
+    "exports": [
+      {
+        "network": "northstar_network",
+        "front_man": "northstar_assistant",
+        "aliases": [
+          "northstar_network",
+          "northstar_assistant"
+        ],
+        "url": "northstar_network"
+      }
+    ],
+    "imports": [],
+    "link_updates": {
+      "mode": "browser-local"
+    }
+  },
+  "deployment": {
+    "mode": "static",
+    "self_contained_runtime": true,
+    "browser_mock": false,
+    "direct_byok": true,
+    "direct_mcp_requires_cors": true,
+    "public_mcp_facade": false
+  },
+  "actions": {
+    "version": 1,
+    "module": "./site-actions.js",
+    "bridge": "./bridge/action-bridge.html",
+    "agentTools": [
+      "get_referral_state",
+      "get_sender_info",
+      "request_transfer",
+      "send_transfer_info",
+      "report_eta",
+      "depart_transfer"
+    ]
+  }
+}

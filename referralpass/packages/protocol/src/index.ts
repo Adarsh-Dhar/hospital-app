@@ -1,0 +1,248 @@
+// Shared ReferralPass protocol: identity, signed /a2a messages, hash-chained audit,
+// JSON state store and staff sessions. Ported from the original zero-dependency
+// lib.js so both Next.js apps enforce the same rules.
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+
+export type Json = Record<string, unknown>;
+
+export interface AuditEntry {
+  at: string;
+  event: string;
+  detail: Json;
+  prev: string;
+  hash: string;
+}
+
+export interface AgentState {
+  transfers: Record<string, Json>;
+  audit: AuditEntry[];
+  seen: Record<string, number>;
+  [key: string]: unknown;
+}
+
+export interface SignedMessage {
+  from: string;
+  to: string;
+  type: string;
+  body: Json;
+  at: number;
+  nonce: string;
+  re: string;
+  sig: string;
+}
+
+export interface AgentManifest {
+  role?: string;
+  protocol?: string;
+  services?: string[];
+  [key: string]: unknown;
+}
+
+export interface AgentContext {
+  dir: string;
+  name: string;
+  url: string;
+  state: AgentState;
+  publicKey: string;
+  manifest: AgentManifest;
+  save(): void;
+  log(event: string, detail?: Json): void;
+  intact(): boolean;
+  sign(to: string, type: string, body: Json, re?: string): SignedMessage;
+  verify(msg: SignedMessage, peer: string): Promise<SignedMessage>;
+  getJSON<T = unknown>(url: string, init?: RequestInit & { timeoutMs?: number }): Promise<T>;
+}
+
+export interface CreateAgentOptions {
+  dir: string;
+  name: string;
+  port: number;
+  init?: Partial<AgentState>;
+  manifest: AgentManifest;
+  env?: NodeJS.ProcessEnv;
+}
+
+const QUASI = new Set(["transfer.status", "transfer.state"]);
+
+function messageBytes(m: Omit<SignedMessage, "sig">): Buffer {
+  return Buffer.from(JSON.stringify([m.from, m.to, m.type, m.body, m.at, m.nonce, m.re]));
+}
+
+export function createAgent(opts: CreateAgentOptions): AgentContext {
+  const env = opts.env ?? process.env;
+  const data = env.DATA_DIR || path.join(opts.dir, "data");
+  fs.mkdirSync(data, { recursive: true });
+  const kf = path.join(data, "key.pem");
+  const sf = path.join(data, "state.json");
+
+  // Signing key comes from PRIVATE_KEY_PEM (env/.env) when set; otherwise a key.pem is
+  // generated once on disk. The public half is served in /.well-known/agent.json.
+  let key: crypto.KeyObject;
+  if (env.PRIVATE_KEY_PEM) {
+    key = crypto.createPrivateKey(env.PRIVATE_KEY_PEM);
+  } else {
+    if (!fs.existsSync(kf)) {
+      fs.writeFileSync(kf, crypto.generateKeyPairSync("ed25519").privateKey.export({ type: "pkcs8", format: "pem" }), { mode: 0o600 });
+    }
+    key = crypto.createPrivateKey(fs.readFileSync(kf));
+  }
+  const publicKey = crypto.createPublicKey(key).export({ type: "spki", format: "pem" }).toString();
+
+  const state = (fs.existsSync(sf)
+    ? JSON.parse(fs.readFileSync(sf, "utf8"))
+    : { transfers: {}, audit: [], seen: {}, ...opts.init }) as AgentState;
+  state.transfers ??= {};
+  state.audit ??= [];
+  state.seen ??= {};
+
+  const url = env.PUBLIC_URL || `http://localhost:${opts.port}`;
+
+  const save = () => fs.writeFileSync(sf, JSON.stringify(state, null, 1));
+  const hash = (e: AuditEntry) =>
+    crypto.createHash("sha256").update(JSON.stringify([e.at, e.event, e.detail, e.prev])).digest("hex");
+  const log = (event: string, detail: Json = {}) => {
+    const e: AuditEntry = {
+      at: new Date().toISOString(),
+      event,
+      detail,
+      prev: state.audit.at(-1)?.hash || "",
+      hash: "",
+    };
+    e.hash = hash(e);
+    state.audit.push(e);
+    save();
+  };
+  const intact = () =>
+    state.audit.every((e, i) => e.hash === hash(e) && e.prev === (i ? state.audit[i - 1].hash : ""));
+
+  const sign = (to: string, type: string, body: Json, re = ""): SignedMessage => {
+    const m = { from: url, to, type, body, at: Date.now(), nonce: crypto.randomUUID(), re };
+    const sig = crypto.sign(null, messageBytes(m), key).toString("base64");
+    if (!QUASI.has(type)) log("message.sent", { id: body.id, type, body });
+    return { ...m, sig };
+  };
+
+  // Trust only the configured peer; its public key comes from its manifest.
+  const verify = async (msg: SignedMessage, peer: string): Promise<SignedMessage> => {
+    if (msg.from !== peer || msg.to !== url) throw new Error("untrusted sender or wrong recipient");
+    const man = await getJSON<{ publicKey: string }>(`${peer}/.well-known/agent.json`);
+    const { sig, ...rest } = msg;
+    const ok = crypto.verify(null, messageBytes(rest), man.publicKey, Buffer.from(sig, "base64"));
+    if (!ok) throw new Error("bad signature");
+    if (Math.abs(Date.now() - msg.at) > 60000) throw new Error("message too old");
+    if (!QUASI.has(msg.type)) log("message.verified", { id: msg.body.id, type: msg.type });
+    return msg;
+  };
+
+  const getJSON = async <T = unknown>(u: string, init: RequestInit & { timeoutMs?: number } = {}): Promise<T> => {
+    const { timeoutMs = 5000, ...rest } = init;
+    const r = await fetch(u, { ...rest, redirect: "error", signal: AbortSignal.timeout(timeoutMs) });
+    const j = (await r.json()) as { error?: string };
+    if (!r.ok) throw new Error(j.error || String(r.status));
+    return j as T;
+  };
+
+  return {
+    dir: opts.dir,
+    name: opts.name,
+    url,
+    state,
+    publicKey,
+    manifest: opts.manifest,
+    save,
+    log,
+    intact,
+    sign,
+    verify,
+    getJSON,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Staff sessions. Users come from AUTH_USERS (JSON): [{username, role,
+// passwordHash}] where passwordHash is "salt:hash" from hashPassword().
+// The separator avoids "$" because Next.js expands $VAR when loading .env.
+// Sessions are HMAC-signed cookies; SESSION_SECRET signs them.
+
+export interface AuthUser {
+  username: string;
+  role: string;
+  salt: string;
+  hash: string;
+}
+
+export function hashPassword(password: string, salt = crypto.randomBytes(16).toString("hex")): string {
+  const hash = crypto.scryptSync(password, salt, 32).toString("hex");
+  return `${salt}:${hash}`;
+}
+
+export function verifyPassword(password: string, stored: string): boolean {
+  const [salt, hash] = stored.split(":");
+  if (!salt || !hash) return false;
+  const candidate = crypto.scryptSync(password, salt, 32);
+  const expected = Buffer.from(hash, "hex");
+  return candidate.length === expected.length && crypto.timingSafeEqual(candidate, expected);
+}
+
+export interface Session {
+  username: string;
+  role: string;
+  exp: number;
+}
+
+export interface Auth {
+  users(): AuthUser[];
+  login(username: string, password: string): string | null;
+  readCookie(cookieHeader: string | null): Session | null;
+  cookieValue(session: Session): string;
+  cookieName: string;
+}
+
+export function createAuth(opts: { usersEnv?: string; secretEnv?: string; cookieName?: string; env?: NodeJS.ProcessEnv }): Auth {
+  const env = opts.env ?? process.env;
+  const cookieName = opts.cookieName ?? "rp_session";
+  const secret = env[opts.secretEnv ?? "SESSION_SECRET"] || "dev-only-insecure-secret";
+  const users = (): AuthUser[] => {
+    try {
+      const raw = env[opts.usersEnv ?? "AUTH_USERS"];
+      const list = raw ? (JSON.parse(raw) as { username: string; role: string; passwordHash: string }[]) : [];
+      return list.map(u => {
+        const [salt, hash] = u.passwordHash.split(":");
+        return { username: u.username, role: u.role, salt, hash };
+      });
+    } catch {
+      return [];
+    }
+  };
+  const signValue = (payload: string) =>
+    crypto.createHmac("sha256", secret).update(payload).digest("base64url");
+  return {
+    users,
+    login(username, password) {
+      const user = users().find(u => u.username === username);
+      if (!user || !verifyPassword(password, `${user.salt}:${user.hash}`)) return null;
+      const session: Session = { username: user.username, role: user.role, exp: Date.now() + 12 * 3600e3 };
+      const payload = Buffer.from(JSON.stringify(session)).toString("base64url");
+      return `${payload}.${signValue(payload)}`;
+    },
+    readCookie(header) {
+      const raw = header?.split(";").map(c => c.trim()).find(c => c.startsWith(`${cookieName}=`))?.slice(cookieName.length + 1);
+      if (!raw) return null;
+      const [payload, sig] = raw.split(".");
+      if (!payload || !sig || signValue(payload) !== sig) return null;
+      try {
+        const session = JSON.parse(Buffer.from(payload, "base64url").toString()) as Session;
+        return session.exp > Date.now() ? session : null;
+      } catch {
+        return null;
+      }
+    },
+    cookieValue(session) {
+      const payload = Buffer.from(JSON.stringify(session)).toString("base64url");
+      return `${payload}.${signValue(payload)}`;
+    },
+    cookieName,
+  };
+}

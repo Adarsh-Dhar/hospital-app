@@ -1,10 +1,12 @@
 {
   "name": "referralpass",
+  "version": "0.1.0",
   "private": true,
-  "engines": { "node": ">=18" },
   "scripts": {
     "dev": "node scripts/start-all.js",
-    "start": "node scripts/start-all.js",
-    "test": "node test.js"
+    "test": "node test.js",
+    "typecheck": "pnpm -r typecheck",
+    "lint": "pnpm -r lint",
+    "build": "pnpm -r build"
   }
 }

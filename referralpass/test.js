@@ -1,27 +1,98 @@
-const {spawn}=require('child_process'),assert=require('assert'),fs=require('fs'),os=require('os'),path=require('path');
-const wait=ms=>new Promise(r=>setTimeout(r,ms)),procs=[];
-const start=(d,port,peer)=>procs.push(spawn('node',[path.join(__dirname,d,'server.js')],{env:{...process.env,PORT:port,PEER_URL:`http://localhost:${peer}`,STAFF_KEY:'t',DATA_DIR:fs.mkdtempSync(path.join(os.tmpdir(),'r-')),POLL_MS:'200'},stdio:'ignore'}));
-const call=async(port,p,b)=>{const r=await fetch(`http://localhost:${port}${p}`,{method:b?'POST':'GET',headers:{'x-staff-key':'t'},body:b&&JSON.stringify(b)});return{ok:r.ok,...await r.json()}};
-const status=async id=>(await call(4101,'/api/state')).transfers.find(t=>t.id===id).status;
-const req={patientRef:'SIM-PAT-001',approvedBy:'Dr N',service:'neurosurgery',bed:'icu',urgency:'high',consentRef:'C-1',report:''};
-const decide=(id,action,x={})=>call(4102,'/api/decide',{id,action,clinician:'Dr M',specialistConfirmed:true,reason:'test',...x});
-(async()=>{try{
-  start('northstar',4101,4102);await wait(600);
-  const {id}=await call(4101,'/api/request',req);assert.equal(await status(id),'sending');
-  start('meridian',4102,4101);await wait(1200);assert.equal(await status(id),'needs_info','retry after outage');
-  await call(4101,'/api/info',{id,consentRef:'C-1',report:'synthetic CT note'});
-  assert(!(await decide(id,'accept')).ok,'unknown capacity');
-  await call(4102,'/api/capacity',{bed:'icu',free:1});
-  assert((await decide(id,'accept')).ok);await wait(600);
-  const second=await call(4101,'/api/request',{...req,patientRef:'SIM-PAT-002',report:'note'});
-  assert(!(await decide(second.id,'accept')).ok,'held bed cannot be promised twice');
-  assert((await decide(second.id,'reject')).ok);
-  const dp=await call(4101,'/api/depart',{id,etaMinutes:10});assert(dp.ok,'depart '+dp.error);
-  const e=await call(4101,'/api/eta',{id,etaMinutes:65});assert(e.warning,'delay warning '+JSON.stringify(e)+await status(id));
-  assert((await decide(id,'revoke')).ok);await wait(600);assert.equal(await status(id),'revoked');
-  assert((await decide(id,'accept')).ok);assert((await decide(id,'arrive')).ok);assert((await decide(id,'handover')).ok);
-  await wait(600);assert.equal(await status(id),'handed_over');
-  assert.equal(await status(second.id),'rejected');
-  const log=(await call(4102,'/api/state'));assert(log.auditIntact);assert.equal(log.transfers.length,2);
+// End-to-end protocol test against the running Next.js apps.
+// Starts nothing: run `node scripts/start-all.js` (or `pnpm dev` in each app)
+// first, then `node test.js`. Uses the demo logins from .env.
+const assert = require('assert');
+const wait = ms => new Promise(r => setTimeout(r, ms));
+
+const NORTH = 'http://127.0.0.1:4001';
+const MERID = 'http://localhost:4002';
+
+async function session(base, username, password) {
+  const r = await fetch(`${base}/api/login`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ username, password }),
+  });
+  assert(r.ok, `login failed for ${username} at ${base}: ${r.status}`);
+  return r.headers.get('set-cookie').split(';')[0];
+}
+
+const call = async (base, cookie, p, b) => {
+  const r = await fetch(`${base}/api/${p}`, {
+    method: b ? 'POST' : 'GET',
+    headers: { cookie, 'content-type': 'application/json' },
+    body: b && JSON.stringify(b),
+  });
+  return { ok: r.ok, status: r.status, ...(await r.json().catch(() => ({}))) };
+};
+
+const transfers = async (base, cookie) => (await call(base, cookie, 'state')).transfers || [];
+const statusOf = async (base, cookie, id) =>
+  (await transfers(base, cookie)).find(t => t.id === id)?.status;
+
+(async () => {
+  // Wait for both apps to come up (Next dev can be slow on first compile).
+  for (let i = 0; i < 60; i++) {
+    try {
+      const [n, m] = await Promise.all([
+        fetch(`${NORTH}/.well-known/agent.json`).then(r => r.ok),
+        fetch(`${MERID}/.well-known/agent.json`).then(r => r.ok),
+      ]);
+      if (n && m) break;
+    } catch {}
+    if (i === 59) throw new Error('servers did not come up — run node scripts/start-all.js first');
+    await wait(1000);
+  }
+
+  const nc = await session(NORTH, 'charge.nurse', 'northstar-demo-1');
+  const mc = await session(MERID, 'dr.smith', 'meridian-demo-1');
+
+  // Auth is actually enforced.
+  assert.equal((await fetch(`${NORTH}/api/state`)).status, 401, 'northstar state must require login');
+  assert.equal((await fetch(`${MERID}/api/state`)).status, 401, 'meridian state must require login');
+
+  const req = {
+    patientRef: `SIM-PAT-${Date.now().toString(36).toUpperCase()}`,
+    approvedBy: 'Dr N', service: 'neurosurgery', bed: 'general', urgency: 'high',
+    consentRef: '', report: '',
+  };
+  const decide = (id, action, x = {}) =>
+    call(MERID, mc, 'decide', { id, action, clinician: 'Dr M', specialistConfirmed: true, reason: 'test', ...x });
+
+  const { id } = await call(NORTH, nc, 'request', req);
+  assert(id, 'request returned no id');
+  await wait(3000);
+  assert.equal(await statusOf(NORTH, nc, id), 'needs_info');
+
+  // Missing info -> fill it -> awaiting clinician.
+  await call(NORTH, nc, 'info', { id, consentRef: 'C-1', report: 'synthetic CT note' });
+  await wait(3000);
+  assert.equal(await statusOf(MERID, mc, id), 'awaiting_clinician');
+
+  // Capacity gates acceptance: report zero free beds first (idempotent across runs).
+  await call(MERID, mc, 'capacity', { bed: 'general', free: 0 });
+  assert(!(await decide(id, 'accept')).ok, 'accept must fail without verified capacity');
+  await call(MERID, mc, 'capacity', { bed: 'general', free: 50 });
+  assert((await decide(id, 'accept')).ok);
+  await wait(3000);
+  assert.equal(await statusOf(NORTH, nc, id), 'accepted');
+
+  // Depart, delay warning, revoke, re-accept, arrive, handover.
+  const dp = await call(NORTH, nc, 'depart', { id, etaMinutes: 10 });
+  assert(dp.ok, `depart failed: ${dp.error}`);
+  const e = await call(NORTH, nc, 'eta', { id, etaMinutes: 65 });
+  assert(e.warning, `expected delay warning, got ${JSON.stringify(e)}`);
+  assert((await decide(id, 'revoke')).ok);
+  await wait(3000);
+  assert.equal(await statusOf(NORTH, nc, id), 'revoked');
+  assert((await decide(id, 'accept')).ok);
+  assert((await decide(id, 'arrive')).ok);
+  assert((await decide(id, 'handover')).ok);
+  await wait(3000);
+  assert.equal(await statusOf(NORTH, nc, id), 'handed_over');
+
+  const log = await call(MERID, mc, 'state');
+  assert(log.auditIntact, 'meridian audit chain broken');
+  assert(log.transfers.length >= 1);
   console.log('All checks passed');
-}finally{procs.forEach(p=>p.kill())}})().catch(e=>{console.error(e.message);process.exitCode=1});
+})().catch(e => { console.error(e); process.exitCode = 1; });

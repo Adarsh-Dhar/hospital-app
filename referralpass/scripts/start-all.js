@@ -1,15 +1,16 @@
 // Starts Northstar, Meridian and the console in one command.
 // Usage: node scripts/start-all.js   (Ctrl+C stops all three)
-const {spawn} = require('child_process');
+// Requires `pnpm install` at the repo root first.
+const { spawn } = require('child_process');
 const path = require('path');
 const root = path.join(__dirname, '..');
 const services = [
-  ['northstar', 'northstar'],
-  ['meridian', 'meridian'],
-  ['console', 'console'],
+  ['northstar', 'pnpm', ['--dir', path.join(root, 'northstar'), 'dev']],
+  ['meridian', 'pnpm', ['--dir', path.join(root, 'meridian'), 'dev']],
+  ['console', 'node', [path.join(root, 'console', 'server.js')]],
 ];
-const procs = services.map(([dir]) => {
-  const p = spawn('node', [path.join(root, dir, 'server.js')], {stdio: ['ignore', 'pipe', 'pipe']});
+const procs = services.map(([dir, cmd, args]) => {
+  const p = spawn(cmd, args, { stdio: ['ignore', 'pipe', 'pipe'] });
   const tag = `[${dir}] `;
   const prefix = d => process.stdout.write(String(d).split('\n').map(l => l ? tag + l : l).join('\n'));
   p.stdout.on('data', prefix);
