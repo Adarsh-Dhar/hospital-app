@@ -15,7 +15,7 @@ export const GET = route<{ orgId: string }>((req, { orgId }) => {
 // Create an invitation. There is no email sender: return the link for the
 // admin to copy and share.
 export const POST = route<{ orgId: string }>((req, { orgId }, body) => {
-  member(req, orgId, [...ADMINS], { write: true });
+  member(req, orgId, [...ADMINS], { write: true, wide: true });
   const role = String(body.role ?? "") as Role;
   if (!(ROLES as readonly string[]).includes(role)) throw new Error("unknown role");
   const { token, invitation } = createInvitation(orgId, {

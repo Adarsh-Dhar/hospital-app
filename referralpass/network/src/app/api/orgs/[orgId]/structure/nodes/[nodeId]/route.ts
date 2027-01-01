@@ -9,6 +9,8 @@ type P = { orgId: string; nodeId: string };
 
 export const PATCH = route<P>((req, { orgId, nodeId }, body) => {
   member(req, orgId, [...EDITORS], { write: true, nodeId });
+  if (body.parentId !== undefined)
+    member(req, orgId, [...EDITORS], { write: true, wide: body.parentId === null, nodeId: body.parentId ? String(body.parentId) : undefined });
   const store = storeFor(orgId);
   const data = store.load();
   const node = updateNode(data, nodeId, {

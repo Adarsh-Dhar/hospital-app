@@ -65,6 +65,9 @@ async function build(org, c, spec, bedTypes) {
   const root = await walk(null, spec);
   const p = await api(org, c, '/structure/publish', {});
   ok(p, 'publish');
+  // New beds are unknown until staff confirm them.
+  for (const b of (await draft()).beds)
+    ok(await api(org, c, `/beds/${b.id}/status`, { status: 'available' }, 'PATCH'), 'confirm new bed');
   return { root, types };
 }
 

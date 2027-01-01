@@ -7,7 +7,7 @@ const EDITORS = ["owner", "admin", "structure_manager"] as const;
 type P = { orgId: string; bedTypeId: string };
 
 export const PATCH = route<P>((req, { orgId, bedTypeId }, body) => {
-  member(req, orgId, [...EDITORS], { write: true });
+  member(req, orgId, [...EDITORS], { write: true, wide: true });
   const store = storeFor(orgId);
   const data = store.load();
   const bedType = updateBedType(data, bedTypeId, {
@@ -20,7 +20,7 @@ export const PATCH = route<P>((req, { orgId, bedTypeId }, body) => {
 });
 
 export const DELETE = route<P>((req, { orgId, bedTypeId }, body) => {
-  member(req, orgId, [...EDITORS], { write: true });
+  member(req, orgId, [...EDITORS], { write: true, wide: true });
   const store = storeFor(orgId);
   const data = store.load();
   removeBedType(data, bedTypeId, Number.isInteger(body.revision) ? Number(body.revision) : undefined);

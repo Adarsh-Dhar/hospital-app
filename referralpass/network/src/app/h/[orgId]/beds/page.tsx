@@ -62,7 +62,7 @@ export default function BedsPage() {
                   value={b.status}
                   onChange={e => run(() => api(`/api/orgs/${orgId}/beds/${b.id}/status`, { status: e.target.value }, "PATCH"))}
                 >
-                  {["available", "occupied", "cleaning", "blocked"].map(s => <option key={s}>{s}</option>)}
+                  {["unknown", "available", "occupied", "cleaning", "blocked"].map(s => <option key={s}>{s}</option>)}
                 </select>
               </td>
               <td>{b.fresh ? "yes" : "stale"}</td>

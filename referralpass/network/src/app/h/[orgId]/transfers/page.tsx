@@ -153,7 +153,7 @@ export default function TransfersPage() {
             <tr key={t.id}>
               <td>{t.id}</td>
               <td>{t.receiver ? "" : String((t as unknown as { from?: string }).from ?? "").replace(/^https?:\/\//, "").split("/")[0]}</td>
-              <td>{t.patientRef}<br /><small>{t.missing?.length ? `missing: ${t.missing.join(", ")}` : ""}{t.reason ? ` — ${t.reason}` : ""}</small></td>
+              <td>{t.patientRef}<br /><small>{t.warning ? `⚠ ${t.warning} ` : ""}{t.missing?.length ? `missing: ${t.missing.join(", ")}` : ""}{t.reason ? ` — ${t.reason}` : ""}</small></td>
               <td>{t.service}</td>
               <td>{t.bed}</td>
               <td><Status t={t} /></td>
@@ -187,6 +187,12 @@ export default function TransfersPage() {
                     <button onClick={() => run({ action: "revoke", id: t.id, reason: "revoked in transit" })}>revoke</button>{" "}
                     <button onClick={() => run({ action: "arrive", id: t.id })}>arrived</button>
                   </>
+                )}
+                {["expired", "revoked"].includes(t.status) && (
+                  <button onClick={() => {
+                    const bedId = prompt("Acceptance lapsed. Free bed id:");
+                    if (bedId) run({ action: "arrive", id: t.id, bedId });
+                  }}>arrived</button>
                 )}
                 {t.status === "arrived" && <button onClick={() => run({ action: "handover", id: t.id })}>handed over</button>}
               </td>

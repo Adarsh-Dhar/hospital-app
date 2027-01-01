@@ -13,8 +13,9 @@ export const PATCH = route<P>((req, { orgId, bedId }, body) => {
   const current = draft0?.beds.find(b => b.id === bedId);
   member(req, orgId, [...EDITORS], {
     write: true,
-    nodeId: body.nodeId ? String(body.nodeId) : current?.nodeId,
+    nodeId: current?.nodeId,
   });
+  if (body.nodeId) member(req, orgId, [...EDITORS], { write: true, nodeId: String(body.nodeId) });
   const store = storeFor(orgId);
   const data = store.load();
   const bed = updateBed(data, bedId, {

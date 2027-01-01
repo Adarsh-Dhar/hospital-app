@@ -1,6 +1,6 @@
 import type { Transfer } from "@referralpass/protocol/receiver";
 import { hospital, partnerReceivers } from "@/lib/agents";
-import { member } from "@/lib/auth";
+import { Denied, member } from "@/lib/auth";
 import type { Membership } from "@/lib/store";
 import { coordinationEvent } from "@/lib/calendar";
 import { route, text } from "@/lib/http";
@@ -15,10 +15,10 @@ const SEND = ["clinician", "coordinator"] as const;
 // node, or the candidate unit recorded at request time) sits inside their
 // membership scope. Transfers with no unit info need an unscoped membership.
 function visible(t: Transfer, ms: Membership[], s: Structure | null): boolean {
-  const node = String(t.destination?.nodeId ?? t.unit ?? "");
+  const nodes = t.destination?.nodeId ? [String(t.destination.nodeId)] : ((t.units as string[] | undefined) ?? (t.unit ? [String(t.unit)] : []));
   return ms.some(m => {
     if (!m.nodeId) return true;
-    return !!node && !!s && covers(s, m.nodeId, node);
+    return !!s && nodes.some(n => covers(s, m.nodeId!, n));
   });
 }
 
@@ -30,7 +30,13 @@ export const GET = route<{ orgId: string }>(async (req, { orgId }) => {
   const view = h.receive.receiverView() as { transfers: Transfer[] } & Record<string, unknown>;
   return {
     ...view,
-    transfers: view.transfers.filter(t => visible(t, ms, s)),
+    transfers: view.transfers.filter(t => visible(t, ms, s)).map(t => {
+      // A held bed that staff report as not free is flagged for reassignment.
+      const st = storeFor(orgId).load().bedStatus[String(t.destination?.bedId)]?.status;
+      return ["accepted", "en_route"].includes(t.status) && st && st !== "available"
+        ? { ...t, warning: `held bed is now ${st}: reassign or revoke` }
+        : t;
+    }),
     outgoing: h.refer.outgoingView(),
     receivers: org.status === "verified" ? await partnerReceivers(orgId) : [],
   };
@@ -62,8 +68,17 @@ export const POST = route<{ orgId: string }>(async (req, { orgId }, body) => {
   }
 
   // Incoming referral decisions (this hospital is the receiver).
-  const { email, org } = member(req, orgId, ["clinician"], { write: true });
+  const { email, org, memberships } = member(req, orgId, ["clinician"], { write: true });
   const id = text(body.id, "id");
+  const ms = memberships.filter(m => m.role === "clinician");
+  if (ms.every(m => m.nodeId)) {
+    const s = published(storeFor(orgId));
+    if (!visible(h.receive.getTransfer(id), ms, s)) throw new Denied("outside your unit");
+    if (body.bedId) {
+      const node = s?.beds.find(b => b.id === body.bedId)?.nodeId;
+      if (!node || !ms.some(m => covers(s!, m.nodeId!, node))) throw new Denied("bed is outside your unit");
+    } else if (action === "accept") throw new Denied("choose a bed in your unit");
+  }
   const t = h.receive.decide(
     id,
     action,

@@ -10,7 +10,7 @@ const EDITORS = ["owner", "admin", "structure_manager"] as const;
 export const POST = route<{ orgId: string }>((req, { orgId }, body) => {
   const type = String(body.type ?? "") as NodeType;
   // Scope the edit to the parent node for unit-scoped structure managers.
-  member(req, orgId, [...EDITORS], { write: true, nodeId: body.parentId ? String(body.parentId) : undefined });
+  member(req, orgId, [...EDITORS], { write: true, wide: !body.parentId, nodeId: body.parentId ? String(body.parentId) : undefined });
   const store = storeFor(orgId);
   const data = store.load();
   const node = addNode(data, {

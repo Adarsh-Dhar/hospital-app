@@ -50,7 +50,7 @@ export interface Structure {
 // Live bed state lives outside versions so publishing never resets it.
 export interface BedStatus {
   bedId: string;
-  status: "available" | "occupied" | "cleaning" | "blocked";
+  status: "unknown" | "available" | "occupied" | "cleaning" | "blocked";
   updatedAt: number;
   updatedBy: string;
 }

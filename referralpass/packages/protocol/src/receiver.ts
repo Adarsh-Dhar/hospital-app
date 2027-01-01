@@ -48,8 +48,8 @@ export interface CapacityProvider {
   reserve(t: Transfer, choice?: string): ReserveResult;
   arrive(t: Transfer): void;
   summary(): unknown;
-  // Advisory: best unit that could take this request, for staff scoping.
-  matchUnit?(t: Transfer): string | null;
+  // Advisory: units that could take this request, for staff scoping.
+  matchUnits?(t: Transfer): string[];
 }
 
 export interface Capacity {
@@ -166,7 +166,6 @@ export function createReceiver(agent: AgentContext, opts: ReceiverOptions) {
         need(t.direction !== "out" && t.patientRef === b.patientRef && t.service === b.service, "id reused for another request");
       } else {
         need(b.patientRef && b.approvedBy, "referrer approval missing");
-        need(provider.accepts(String(b.bed), String(b.service)), "no matching bed or service");
         t = {
           id: String(b.id),
           from: msg.from,
@@ -180,11 +179,15 @@ export function createReceiver(agent: AgentContext, opts: ReceiverOptions) {
           report: b.report,
           status: "",
           receivedAt: Date.now(),
-          unit: provider.matchUnit?.({ id: String(b.id), service: String(b.service), bed: String(b.bed), status: "" } as Transfer) ?? undefined,
-        } as Transfer;
+          units: provider.matchUnits?.({ id: String(b.id), service: String(b.service), bed: String(b.bed), status: "" } as Transfer),
+        } as unknown as Transfer;
+        t.unit = (t.units as string[] | undefined)?.[0];
         agent.state.transfers[t.id] = t;
         if (!services().includes(String(t.service))) {
           t.reason = "service not offered";
+          set(t, "rejected");
+        } else if (!provider.accepts(String(b.bed), String(b.service))) {
+          t.reason = "no unit offers this service with that bed type";
           set(t, "rejected");
         } else {
           set(t, missing(t).length ? "needs_info" : "awaiting_clinician");
@@ -308,7 +311,12 @@ export function createReceiver(agent: AgentContext, opts: ReceiverOptions) {
     if (action === "arrive") {
       need(t.receipt && !["arrived", "handed_over"].includes(s), "cannot record arrival");
       const active = ["accepted", "en_route"].includes(s);
-      if (active) provider.arrive(t);
+      if (!active && opts.provider) {
+        // Acceptance lapsed: the clinician must choose a bed that is free now.
+        need(bedChoice, "acceptance no longer active: choose a free bed");
+        t.destination = provider.reserve(t, bedChoice).destination;
+      }
+      if (active || opts.provider) provider.arrive(t);
       return set(t, "arrived", { clinician, acceptanceActive: active });
     }
     need(action === "handover" && s === "arrived", "record arrival first");

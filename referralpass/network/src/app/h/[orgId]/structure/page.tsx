@@ -97,6 +97,7 @@ export default function StructurePage() {
         </>
       )}
 
+      <p><button onClick={addRoot}>Add campus</button></p>
       <h2>Bed types</h2>
       <BedTypes orgId={orgId} bedTypes={draft?.bedTypes ?? []} run={run} revision={revision} />
 
@@ -287,7 +288,7 @@ function NodeRow(props: {
                   run(async () => {
                     await api(`/api/orgs/${orgId}/structure/beds`, {
                       nodeId: node.id,
-                      bedTypeId: bedForm.bedTypeId,
+                      bedTypeId: bedForm.bedTypeId || bedTypes[0]?.id,
                       codes: bedForm.codes.split(",").map(s => s.trim()).filter(Boolean),
                       prefix: bedForm.prefix || undefined,
                       from: bedForm.from ? Number(bedForm.from) : undefined,

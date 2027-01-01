@@ -39,7 +39,7 @@ export function member(
   req: Request,
   orgId: string,
   roles?: Role[],
-  opts: { nodeId?: string; write?: boolean } = {},
+  opts: { nodeId?: string; write?: boolean; wide?: boolean; live?: boolean } = {},
 ): MemberContext {
   const email = user(req);
   const org = getOrg(orgId);
@@ -47,11 +47,12 @@ export function member(
   const memberships = Object.hasOwn(org.members, email) ? org.members[email] : [];
   const allowed = memberships.filter(m => !roles || roles.includes(m.role));
   if (!allowed.length) throw new Denied("not permitted");
+  if (opts.wide && !allowed.some(m => !m.nodeId)) throw new Denied("needs a hospital-wide role");
   if (opts.nodeId) {
     // Scope is checked against the draft when one exists (edits land there),
     // otherwise the latest published version.
     const data = storeFor(orgId).load();
-    const s = data.draft ?? Object.values(data.versions).at(-1) ?? null;
+    const s = (opts.live ? null : data.draft) ?? Object.values(data.versions).at(-1) ?? null;
     const inScope = allowed.some(m => !m.nodeId || (s ? covers(s, m.nodeId, opts.nodeId!) : false));
     if (!inScope) throw new Denied("outside your unit");
   }

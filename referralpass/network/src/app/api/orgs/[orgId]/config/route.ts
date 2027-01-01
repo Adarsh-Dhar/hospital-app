@@ -14,7 +14,7 @@ export const GET = route<{ orgId: string }>((req, { orgId }) => {
 // Partners, role changes and removals. Services come from the published
 // structure; new staff join through invitations, not direct adds.
 export const POST = route<{ orgId: string }>((req, { orgId }, body) => {
-  const { email: actor, org } = member(req, orgId, ["owner", "admin"], { write: true });
+  const { email: actor, org } = member(req, orgId, ["owner", "admin"], { write: true, wide: true });
   if (body.partners) {
     // Only known agents may be partners, so nobody can point the server at an arbitrary URL.
     const known = new Set([

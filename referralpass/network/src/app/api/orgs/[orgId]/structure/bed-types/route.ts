@@ -6,7 +6,7 @@ import { storeFor } from "@/lib/structure-store";
 const EDITORS = ["owner", "admin", "structure_manager"] as const;
 
 export const POST = route<{ orgId: string }>((req, { orgId }, body) => {
-  member(req, orgId, [...EDITORS], { write: true });
+  member(req, orgId, [...EDITORS], { write: true, wide: true });
   const store = storeFor(orgId);
   const data = store.load();
   const bedType = addBedType(data, {

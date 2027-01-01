@@ -12,7 +12,7 @@ import {
 } from "./structure";
 import type { Bed, BedStatus, Structure } from "./structure-types";
 
-const STALE = Number(process.env.BED_STALE_MS || 24 * 3600e3);
+const STALE = Number(process.env.BED_STALE_MS || 4 * 3600e3);
 const ACTIVE_HOLD = ["accepted", "en_route"];
 
 const live = (orgId: string) => {
@@ -21,7 +21,7 @@ const live = (orgId: string) => {
 };
 
 function isFresh(st: BedStatus | undefined): boolean {
-  return !!st && Date.now() - st.updatedAt <= STALE;
+  return !!st && st.status !== "unknown" && Date.now() - st.updatedAt <= STALE;
 }
 
 // A node counts only while it and every ancestor are active.
@@ -65,7 +65,7 @@ function candidates(s: Structure, bedCategory: string, service: string): Candida
 
 function bedState(orgId: string, c: Candidate, data: ReturnType<typeof live>["data"], held: Set<string>) {
   const st = data.bedStatus[c.bed.id];
-  const free = st?.status !== "occupied" && st?.status !== "blocked" && st?.status !== "cleaning" && !held.has(c.bed.id);
+  const free = st?.status === "available" && !held.has(c.bed.id);
   return { st, fresh: isFresh(st), free };
 }
 
@@ -128,11 +128,8 @@ export function bedCapacity(agent: AgentContext, orgId: string): CapacityProvide
       store.save(data);
     },
 
-    matchUnit(t) {
-      // First matching unit in tree order — advisory only, used for scoping.
-      const cs = match(t);
-      if (!cs.length) return null;
-      return cs[0].nodeId;
+    matchUnits(t) {
+      return [...new Set(match(t).map(c => c.nodeId))];
     },
 
     summary() {
@@ -154,7 +151,7 @@ export function bedCapacity(agent: AgentContext, orgId: string): CapacityProvide
               label: type?.label,
               nodeId: b.nodeId,
               path: pathOf(structure, b.nodeId),
-              status: x.st?.status ?? "available",
+              status: x.st?.status ?? "unknown",
               fresh: x.fresh,
               held: held.has(b.id),
               free: x.free,
@@ -188,10 +185,10 @@ export function listBeds(orgId: string) {
           label: type?.label,
           nodeId: b.nodeId,
           path: pathOf(structure, b.nodeId),
-          status: st?.status ?? "available",
+          status: st?.status ?? "unknown",
           fresh: isFresh(st),
           held: held.has(b.id),
-          free: st?.status !== "occupied" && st?.status !== "blocked" && st?.status !== "cleaning" && !held.has(b.id),
+          free: st?.status === "available" && !held.has(b.id),
         };
       }),
   };
@@ -223,7 +220,7 @@ export function confirmUnit(orgId: string, nodeId: string, by: string) {
     const prev = data.bedStatus[b.id];
     data.bedStatus[b.id] = {
       bedId: b.id,
-      status: prev?.status ?? "available",
+      status: prev?.status ?? "unknown",
       updatedAt: Date.now(),
       updatedBy: by,
     };
@@ -247,7 +244,7 @@ export function primeBedStatus(orgId: string, by: string) {
   if (!s) return;
   for (const b of s.beds) {
     if (!data.bedStatus[b.id]) {
-      data.bedStatus[b.id] = { bedId: b.id, status: "available", updatedAt: Date.now(), updatedBy: by };
+      data.bedStatus[b.id] = { bedId: b.id, status: "unknown", updatedAt: Date.now(), updatedBy: by };
     }
   }
   store.save(data);

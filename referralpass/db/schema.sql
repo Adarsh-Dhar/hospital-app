@@ -25,7 +25,7 @@ CREATE TABLE structure_drafts (
   org_id text PRIMARY KEY REFERENCES organisations, revision int NOT NULL, snapshot jsonb NOT NULL);
 CREATE TABLE bed_status (
   org_id text REFERENCES organisations, bed_id text NOT NULL, status text NOT NULL
-    CHECK (status IN ('available','occupied','cleaning','blocked')),
+    CHECK (status IN ('unknown','available','occupied','cleaning','blocked')),
   updated_at timestamptz NOT NULL, updated_by text NOT NULL,
   PRIMARY KEY (org_id, bed_id));
 CREATE TABLE invitations (
