@@ -42,6 +42,12 @@ interface AppState {
 }
 
 const SERVICES = ["neurosurgery", "cardiology", "trauma"];
+
+interface Receiver {
+  name: string;
+  url: string;
+  services: string[];
+}
 const BEDS = ["icu", "general"];
 const URGENCIES = ["routine", "high"];
 
@@ -164,7 +170,9 @@ function TransferCard({ t, onChanged }: { t: Transfer; onChanged: () => void }) 
 export default function Dashboard() {
   const [state, setState] = useState<AppState | null>(null);
   const [denied, setDenied] = useState(false);
+  const [receivers, setReceivers] = useState<Receiver[]>([]);
   const [form, setForm] = useState({
+    receiver: "",
     patientRef: "",
     approvedBy: "",
     service: SERVICES[0],
@@ -196,12 +204,23 @@ export default function Dashboard() {
     };
   }, [refresh]);
 
+  useEffect(() => {
+    fetch("/api/receivers")
+      .then(r => (r.ok ? r.json() : []))
+      .then(setReceivers)
+      .catch(() => {});
+  }, []);
+
+  const offered = receivers.find(r => r.url === (form.receiver || receivers[0]?.url))?.services;
+  const services = offered?.length ? offered : SERVICES;
+  const service = services.includes(form.service) ? form.service : services[0];
+
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     setBusy(true);
     setError("");
     try {
-      await post("/api/request", form);
+      await post("/api/request", { ...form, service });
       setForm(f => ({ ...f, patientRef: "", consentRef: "", report: "" }));
       await refresh();
     } catch (err) {
@@ -224,10 +243,15 @@ export default function Dashboard() {
             <Field label="Approved by">
               <Input value={form.approvedBy} onChange={e => setForm(f => ({ ...f, approvedBy: e.target.value }))} placeholder="Clinician name" required />
             </Field>
+            <Field label="Receiving hospital">
+              <Select value={form.receiver} onChange={e => setForm(f => ({ ...f, receiver: e.target.value }))}>
+                {receivers.map(r => <option key={r.url} value={r.url}>{r.name}</option>)}
+              </Select>
+            </Field>
             <div className="grid grid-cols-3 gap-2">
               <Field label="Service">
-                <Select value={form.service} onChange={e => setForm(f => ({ ...f, service: e.target.value }))}>
-                  {SERVICES.map(s => <option key={s}>{s}</option>)}
+                <Select value={service} onChange={e => setForm(f => ({ ...f, service: e.target.value }))}>
+                  {services.map(s => <option key={s}>{s}</option>)}
                 </Select>
               </Field>
               <Field label="Bed">

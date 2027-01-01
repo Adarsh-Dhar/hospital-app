@@ -1,19 +1,22 @@
 // Northstar transfer workflow: request -> needs_info -> sent -> accepted ->
 // en_route -> handed_over (or rejected anywhere before acceptance).
-import { agent, PEER, type Transfer } from "./agent";
+import { agent, PEER, listReceivers, type Transfer } from "./agent";
 import type { Json, SignedMessage } from "@referralpass/protocol";
 
 const RECEIVER = "http://localhost:4002/meridian_network";
+// Transfers saved before multi-hospital support have no receiver field.
+const DEFAULT_PEER = PEER.split(",")[0];
 
 export async function ask(type: string, body: Json): Promise<Transfer> {
-  const m = agent.sign(PEER, type, body);
-  const r = (await agent.getJSON<SignedMessage>(`${PEER}/a2a`, {
+  const peer = (agent.state.transfers[body.id as string] as Transfer | undefined)?.receiver ?? DEFAULT_PEER;
+  const m = agent.sign(peer, type, body);
+  const r = (await agent.getJSON<SignedMessage>(`${peer}/a2a`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(m),
     timeoutMs: 10000,
   }));
-  const reply = await agent.verify(r, PEER);
+  const reply = await agent.verify(r, peer);
   if (reply.re !== m.nonce || reply.body.id !== body.id) throw new Error("reply does not match request");
   const t = agent.state.transfers[body.id as string] as Transfer | undefined;
   if (!t) throw new Error("unknown transfer");
@@ -59,6 +62,7 @@ export function getTransfer(id: string): Transfer {
 export function viewTransfer(t: Transfer): Json {
   return {
     id: t.id,
+    receiver: t.receiver,
     status: t.status,
     missing: t.missing,
     reason: t.reason,
@@ -73,21 +77,21 @@ export async function requestTransfer(p: Json): Promise<Transfer> {
     if (!String(p[k] ?? "").trim()) throw new Error(`${k} is required`);
   }
   if (!String(p.patientRef).startsWith("SIM-")) throw new Error("demo accepts synthetic SIM- references only");
-  const man = await agent
-    .getJSON<{ name?: string; services?: string[]; protocol?: string }>(`${PEER}/.well-known/agent.json`)
-    .catch(() => null);
-  if (man && (man.protocol !== "referralpass/0.1" || !(man.services ?? []).includes(String(p.service)))) {
-    throw new Error("receiver does not support this protocol or service");
+  const known = await listReceivers();
+  const target = known.find(r => r.url === (p.receiver || DEFAULT_PEER));
+  if (!target) throw new Error("unknown receiving hospital");
+  // An empty service list means the configured peer is offline: queue and retry.
+  if (target.services.length && !target.services.includes(String(p.service))) {
+    throw new Error("receiver does not support this service");
   }
   const id = `TR-${crypto.randomUUID().slice(0, 8)}`;
-  const t = { ...pick(p), id, status: "sending", missing: [], requestedAt: Date.now() } as Transfer;
+  const t = { ...pick(p), id, receiver: target.url, status: "sending", missing: [], requestedAt: Date.now() } as Transfer;
   agent.state.transfers[id] = t;
   agent.log("request.approved", { id, by: p.approvedBy });
-  agent.log(man ? "discovery.ok" : "discovery.offline", {
+  agent.log(target.services.length ? "discovery.ok" : "discovery.offline", {
     id,
-    receiver: man?.name,
-    services: man?.services,
-    protocol: man?.protocol,
+    receiver: target.name,
+    services: target.services,
   });
   agent.save();
   try {

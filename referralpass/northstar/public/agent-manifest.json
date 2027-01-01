@@ -77,7 +77,8 @@
       "request_transfer",
       "send_transfer_info",
       "report_eta",
-      "depart_transfer"
+      "depart_transfer",
+      "list_receivers"
     ]
   }
 }

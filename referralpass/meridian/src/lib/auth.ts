@@ -9,3 +9,5 @@ export const auth = createAuth({
 });
 
 export const SESSION_ROLES = ["clinician", "admin"];
+// Only clinicians decide; administrators manage but never accept a patient.
+export const DECIDER_ROLES = ["clinician"];
