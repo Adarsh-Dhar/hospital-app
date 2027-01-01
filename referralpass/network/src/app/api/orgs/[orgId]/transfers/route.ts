@@ -45,7 +45,7 @@ function outgoingVisible(t: ReferrerTransfer, ms: Membership[], s: Structure | n
 
 export const GET = route<{ orgId: string }>(async (req, { orgId }) => {
   const { memberships, org } = await member(req, orgId, [...VIEW]);
-  const h = await hospital(orgId);
+  const h = await hospital(orgId, { allowPending: true });
   const s = await published(storeFor(orgId));
   const ms = memberships.filter(m => (VIEW as readonly string[]).includes(m.role));
   const wide = ms.some(m => !m.nodeId);
@@ -126,8 +126,11 @@ export const POST = route<{ orgId: string }>(async (req, { orgId }, body) => {
 
   // Outgoing referral actions (this hospital is the referrer).
   if (["request", "info", "eta", "depart", "cancel"].includes(action)) {
-    const { email, memberships } = await member(req, orgId, [...SEND], { write: true });
-    const h = await hospital(orgId);
+    const { email, org, memberships } = await member(req, orgId, [...SEND], { write: true });
+    if (action === "request" && org.status === "pending_verification") {
+      throw new Denied("hospital is pending verification");
+    }
+    const h = await hospital(orgId, { allowPending: true });
     const id = String(body.id ?? "");
     const s = await scopeStructure(orgId);
     const sendMs = memberships.filter(m => (SEND as readonly string[]).includes(m.role));
@@ -175,7 +178,7 @@ export const POST = route<{ orgId: string }>(async (req, { orgId }, body) => {
   // suspended: it changes no capacity, it records what physically happened.
   const care = action === "arrive" || action === "handover";
   const { email, org, memberships } = await member(req, orgId, ["clinician"], { write: !care });
-  const h = await hospital(orgId);
+  const h = await hospital(orgId, { allowPending: true });
   const id = text(body.id, "id");
   const ms = memberships.filter(m => m.role === "clinician");
   if (ms.every(m => m.nodeId)) {

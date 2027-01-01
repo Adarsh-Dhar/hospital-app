@@ -42,12 +42,15 @@ export async function partnerReceivers(orgId: string): Promise<ReceiverInfo[]> {
   );
 }
 
-export async function hospital(orgId: string): Promise<Hospital> {
+export async function hospital(orgId: string, opts: { allowPending?: boolean } = {}): Promise<Hospital> {
   const org = await getOrg(orgId);
   // Suspended hospitals keep a live agent so staff can still view transfers;
   // the receiver refuses state-changing messages and member({write}) blocks
   // staff writes, which makes suspension read-only rather than invisible.
-  if (org.status !== "verified" && org.status !== "suspended") {
+  // Re-verification keeps the agent live for the transfer ledger only; public
+  // manifests and /a2a still use the strict default.
+  const live = org.status === "verified" || org.status === "suspended" || (opts.allowPending && org.status === "pending_verification");
+  if (!live) {
     throw new Error("hospital is not verified");
   }
   ensureWorker();

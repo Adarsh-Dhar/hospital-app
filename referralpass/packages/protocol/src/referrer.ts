@@ -43,6 +43,8 @@ export interface ReferrerTransfer extends Json {
   ackedAt?: number;
   proof?: unknown;
   requestedAt?: number;
+  cancelPending?: boolean;
+  cancelReason?: string;
 }
 
 export interface ReferrerOptions {
@@ -52,6 +54,17 @@ export interface ReferrerOptions {
 
 const pick = (p: Json) =>
   Object.fromEntries(REQUEST_FIELDS.map(k => [k, p[k]]));
+
+class PeerUnavailableError extends Error {
+  constructor(peer: string, cause: unknown) {
+    super(`receiver unavailable: ${peer}`);
+    this.name = "PeerUnavailableError";
+    this.cause = cause;
+  }
+}
+
+const responded = (e: unknown) => typeof (e as { status?: unknown })?.status === "number";
+const CANCEL_FINAL = ["arrived", "handed_over", "rejected", "cancelled"];
 
 export function createReferrer(agent: AgentContext, opts: ReferrerOptions) {
   const transfers = () =>
@@ -63,12 +76,18 @@ export function createReferrer(agent: AgentContext, opts: ReferrerOptions) {
     );
     if (!peer) throw new Error("unknown receiver");
     const m = agent.sign(peer, type, body);
-    const r = (await agent.getJSON<SignedMessage>(`${peer}/a2a`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(m),
-      timeoutMs: 10000,
-    }));
+    let r: SignedMessage;
+    try {
+      r = await agent.getJSON<SignedMessage>(`${peer}/a2a`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(m),
+        timeoutMs: 10000,
+      });
+    } catch (e) {
+      if (responded(e)) throw e;
+      throw new PeerUnavailableError(peer, e);
+    }
     const reply = await agent.verify(r, peer);
     if (reply.re !== m.nonce || reply.body.id !== body.id) throw new Error("reply does not match request");
     const t = agent.state.transfers[body.id as string] as ReferrerTransfer | undefined;
@@ -96,6 +115,10 @@ export function createReferrer(agent: AgentContext, opts: ReferrerOptions) {
         t.ackedAt = prev;
         throw e;
       }
+    }
+    if (CANCEL_FINAL.includes(t.status)) {
+      delete t.cancelPending;
+      delete t.cancelReason;
     }
     agent.save();
     return t;
@@ -182,15 +205,25 @@ export function createReferrer(agent: AgentContext, opts: ReferrerOptions) {
 
   // Withdraw a referral. The receiver marks it cancelled and releases any bed
   // it was holding; once the patient has arrived it is too late to cancel.
-  // If the receiver cannot be reached the local record is still cancelled so
-  // retryPending stops re-sending the request.
+  // Only a transport failure queues a local cancellation for retryPending;
+  // an HTTP refusal means the receiver was reached and its state wins.
   async function cancelTransfer(id: string, reason?: string) {
     const t = getTransfer(id);
     try {
       return await ask("transfer.cancel", { id, reason });
-    } catch {
+    } catch (e) {
+      if (!(e instanceof PeerUnavailableError)) {
+        try {
+          await ask("transfer.status", { id });
+        } catch {
+          /* keep the original refusal */
+        }
+        throw e;
+      }
       t.status = "cancelled";
       t.reason = reason || "cancelled by referrer";
+      t.cancelPending = true;
+      t.cancelReason = t.reason;
       agent.log("transfer.cancelled", { id, offline: true });
       agent.save();
       return t;
@@ -207,6 +240,20 @@ export function createReferrer(agent: AgentContext, opts: ReferrerOptions) {
   // Push pending updates until the receiver decides; safe to run on an interval.
   async function retryPending() {
     for (const t of transfers()) {
+      if (t.cancelPending) {
+        try {
+          await ask("transfer.cancel", { id: t.id, reason: t.cancelReason });
+        } catch (e) {
+          if (!(e instanceof PeerUnavailableError)) {
+            try {
+              await ask("transfer.status", { id: t.id });
+            } catch {
+              /* keep the pending cancellation */
+            }
+          }
+        }
+        continue;
+      }
       if (["rejected", "handed_over", "cancelled"].includes(t.status)) continue;
       try {
         if (t.status === "sending") await ask("transfer.request", { ...pick(t), id: t.id });

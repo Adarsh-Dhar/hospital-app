@@ -40,6 +40,16 @@ export interface AgentManifest {
   [key: string]: unknown;
 }
 
+export class HttpError extends Error {
+  readonly status: number;
+
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = "HttpError";
+    this.status = status;
+  }
+}
+
 export interface AgentContext {
   dir: string;
   name: string;
@@ -140,8 +150,14 @@ export function createAgent(opts: CreateAgentOptions): AgentContext {
   const getJSON = async <T = unknown>(u: string, init: RequestInit & { timeoutMs?: number } = {}): Promise<T> => {
     const { timeoutMs = 5000, ...rest } = init;
     const r = await fetch(u, { ...rest, redirect: "error", signal: AbortSignal.timeout(timeoutMs) });
-    const j = (await r.json()) as { error?: string };
-    if (!r.ok) throw new Error(j.error || String(r.status));
+    let j: { error?: string } | null;
+    try {
+      j = (await r.json()) as { error?: string } | null;
+    } catch {
+      throw new HttpError("invalid JSON response", r.status);
+    }
+    if (!j || typeof j !== "object") throw new HttpError("invalid JSON response", r.status);
+    if (!r.ok) throw new HttpError(j.error || String(r.status), r.status);
     return j as T;
   };
 

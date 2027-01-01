@@ -37,6 +37,7 @@ export default function TransfersPage() {
   const [form, setForm] = useState({ receiver: "", patientRef: "", service: "", bed: "icu", urgency: "routine", consentRef: "", report: "", unitNodeId: "" });
   const [pick, setPick] = useState<{ id: string; mode: "accept" | "arrive" } | null>(null);
   const [bedChoice, setBedChoice] = useState("");
+  const [specialistConfirmed, setSpecialistConfirmed] = useState(false);
 
   const load = useCallback(() => {
     api(`/api/orgs/${orgId}/transfers`).then(setView).catch(e => setError((e as Error).message));
@@ -57,6 +58,7 @@ export default function TransfersPage() {
 
   const me = orgs.find(o => o.id === orgId);
   const suspended = me?.status === "suspended";
+  const pending = me?.status === "pending_verification";
   const canSend = !!me?.roles.some(r => ["clinician", "coordinator", "owner", "admin"].includes(r));
   const canDecide = !!me?.roles.includes("clinician");
 
@@ -85,7 +87,7 @@ export default function TransfersPage() {
       {error && <p style={{ color: "crimson" }}>{error}</p>}
 
       <h2>Outgoing referrals</h2>
-      {canSend && !suspended && (
+      {canSend && !suspended && !pending && (
       <form
         onSubmit={e => {
           e.preventDefault();
@@ -199,7 +201,7 @@ export default function TransfersPage() {
                       const reason = prompt("question for the referrer");
                       if (reason) run({ action: "ask", id: t.id, reason });
                     }}>ask</button>{" "}
-                    <button onClick={() => { setPick({ id: t.id, mode: "accept" }); setBedChoice(""); }}>accept</button>{" "}
+                    <button onClick={() => { setPick({ id: t.id, mode: "accept" }); setBedChoice(""); setSpecialistConfirmed(false); }}>accept</button>{" "}
                     <button onClick={() => {
                       const reason = prompt("rejection reason");
                       if (reason) run({ action: "reject", id: t.id, reason });
@@ -216,7 +218,7 @@ export default function TransfersPage() {
                   <button onClick={() => run({ action: "arrive", id: t.id })}>arrived</button>
                 )}
                 {canDecide && ["expired", "revoked"].includes(t.status) && (
-                  <button onClick={() => { setPick({ id: t.id, mode: "arrive" }); setBedChoice(""); }}>arrived</button>
+                  <button onClick={() => { setPick({ id: t.id, mode: "arrive" }); setBedChoice(""); setSpecialistConfirmed(false); }}>arrived</button>
                 )}
                 {canDecide && t.status === "arrived" && <button onClick={() => run({ action: "handover", id: t.id })}>handed over</button>}
               </td>
@@ -232,20 +234,31 @@ export default function TransfersPage() {
                     <option key={b.id} value={b.id}>{b.code}{b.path?.length ? ` — ${b.path.join(" / ")}` : ""}</option>
                   ))}
                 </select>{" "}
+                {pick?.mode === "accept" && (
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={specialistConfirmed}
+                      onChange={e => setSpecialistConfirmed(e.target.checked)}
+                    />{" "}
+                    I confirm specialist review
+                  </label>
+                )}{" "}
                 <button
-                  disabled={pick!.mode === "arrive" && !bedChoice}
+                  disabled={(pick!.mode === "arrive" && !bedChoice) || (pick!.mode === "accept" && !specialistConfirmed)}
                   title={pick!.mode === "arrive" && !bedChoice ? "a lapsed acceptance needs an explicit free bed" : undefined}
                   onClick={() => {
                     const bedId = bedChoice || undefined;
                     const mode = pick!.mode;
-                    setPick(null); setBedChoice("");
-                    if (mode === "accept") run({ action: "accept", id: picking.id, specialistConfirmed: true, bedId });
+                    const confirmed = specialistConfirmed;
+                    setPick(null); setBedChoice(""); setSpecialistConfirmed(false);
+                    if (mode === "accept") run({ action: "accept", id: picking.id, specialistConfirmed: confirmed, bedId });
                     else run({ action: "arrive", id: picking.id, bedId });
                   }}
                 >
                   confirm
                 </button>{" "}
-                <button onClick={() => { setPick(null); setBedChoice(""); }}>cancel</button>
+                <button onClick={() => { setPick(null); setBedChoice(""); setSpecialistConfirmed(false); }}>cancel</button>
               </td>
             </tr>
           )}

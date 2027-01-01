@@ -5,9 +5,10 @@ import { storeFor } from "@/lib/structure-store";
 
 export const GET = route<{ orgId: string }>(async (req, { orgId }) => {
   const { org, memberships } = await member(req, orgId);
-  // The member list and calendar details are staff data: only hospital-wide
-  // owners/admins may read them. Everyone else gets the public-ish config.
+  // The member list and hospital details are staff data: only hospital-wide
+  // owners/admins may read them. Calendar settings also go to calendar_admin.
   const admin = memberships.some(m => !m.nodeId && (m.role === "owner" || m.role === "admin"));
+  const calendarAdmin = admin || memberships.some(m => m.role === "calendar_admin");
   return {
     name: org.name, status: org.status, services: org.services, partners: org.partners,
     members: admin ? org.members : {},
@@ -15,7 +16,7 @@ export const GET = route<{ orgId: string }>(async (req, { orgId }) => {
     details: admin
       ? { legalName: org.legalName, registrationNo: org.registrationNo, city: org.city, domain: org.domain }
       : undefined,
-    calendar: admin && org.calendar ? { availability: org.calendar.availability, coordination: org.calendar.coordination } : undefined,
+    calendar: calendarAdmin && org.calendar ? { availability: org.calendar.availability, coordination: org.calendar.coordination } : undefined,
   };
 });
 
@@ -47,6 +48,9 @@ export const POST = route<{ orgId: string }>(async (req, { orgId }, body) => {
       city: d.city !== undefined ? text(String(d.city), "city") : org.city,
       domain: d.domain !== undefined ? text(String(d.domain), "domain").toLowerCase() : org.domain,
     };
+    if (Object.values(await orgs()).some(o => o.id !== org.id && o.registrationNo.toLowerCase() === next.registrationNo.toLowerCase())) {
+      throw new Error("registration number already registered");
+    }
     const identityChanged =
       next.legalName.toLowerCase() !== org.legalName.toLowerCase() ||
       next.registrationNo.toLowerCase() !== org.registrationNo.toLowerCase();
