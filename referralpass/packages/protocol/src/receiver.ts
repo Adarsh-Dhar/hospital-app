@@ -68,6 +68,9 @@ export interface ReceiverOptions {
   // Suspended hospitals stay readable: peers may poll transfer.status but
   // every state-changing message is refused.
   readOnly?: () => boolean | Promise<boolean>;
+  // Re-verification keeps existing transfers updatable but refuses new
+  // referral requests until verification completes.
+  acceptingRequests?: () => boolean | Promise<boolean>;
 }
 
 export function createReceiver(agent: AgentContext, opts: ReceiverOptions) {
@@ -167,6 +170,10 @@ export function createReceiver(agent: AgentContext, opts: ReceiverOptions) {
 
     // A peer may only read or change the transfers it created.
     need(!t || (t.direction !== "out" && t.from === msg.from), "transfer belongs to another hospital");
+
+    if (msg.type === "transfer.request" && !t && opts.acceptingRequests && !(await opts.acceptingRequests())) {
+      throw new Error("hospital is pending verification");
+    }
 
     if (msg.type === "transfer.request") {
       if (t) {

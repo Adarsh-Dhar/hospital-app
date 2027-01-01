@@ -47,8 +47,8 @@ export async function hospital(orgId: string, opts: { allowPending?: boolean } =
   // Suspended hospitals keep a live agent so staff can still view transfers;
   // the receiver refuses state-changing messages and member({write}) blocks
   // staff writes, which makes suspension read-only rather than invisible.
-  // Re-verification keeps the agent live for the transfer ledger only; public
-  // manifests and /a2a still use the strict default.
+  // Re-verification keeps the agent live for existing transfers only; the
+  // receiver refuses brand-new referral requests until verification completes.
   const live = org.status === "verified" || org.status === "suspended" || (opts.allowPending && org.status === "pending_verification");
   if (!live) {
     throw new Error("hospital is not verified");
@@ -73,6 +73,7 @@ export async function hospital(orgId: string, opts: { allowPending?: boolean } =
       services: () => getOrg(orgId).then(o => o.services),
       peers: () => getOrg(orgId).then(o => o.partners),
       readOnly: () => getOrg(orgId).then(o => o.status === "suspended"),
+      acceptingRequests: () => getOrg(orgId).then(o => o.status === "verified"),
     });
     const refer = createReferrer(agent, { receivers: () => partnerReceivers(orgId) });
     h = { agent, receive, refer };

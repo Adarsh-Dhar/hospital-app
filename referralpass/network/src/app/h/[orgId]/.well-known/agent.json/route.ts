@@ -3,7 +3,7 @@ import { route } from "@/lib/http";
 import { getOrg } from "@/lib/store";
 
 export const GET = route<{ orgId: string }>(async (_req, { orgId }) => {
-  const { agent } = await hospital(orgId);
+  const { agent } = await hospital(orgId, { allowPending: true });
   const cap = await capabilities(orgId);
   return {
     ...agent.manifest,
