@@ -5,13 +5,16 @@ import { Denied, member } from "@/lib/auth";
 import type { Membership, Org } from "@/lib/store";
 import { coordinationEvent } from "@/lib/calendar";
 import { route, text } from "@/lib/http";
-import { covers } from "@/lib/structure";
+import { covers, pathOf } from "@/lib/structure";
 import { published, storeFor } from "@/lib/structure-store";
 import type { Structure } from "@/lib/structure-types";
 
-const VIEW = ["clinician", "coordinator", "bed_manager", "auditor"] as const;
-const SEND = ["clinician", "coordinator"] as const;
+const VIEW = ["clinician", "coordinator", "bed_manager", "auditor", "owner", "admin"] as const;
+const SEND = ["clinician", "coordinator", "owner", "admin"] as const;
 const LIVE = ["verified", "suspended"] as const;
+
+// Node types that can plausibly be "the unit a patient leaves from".
+const UNIT_TYPES = new Set(["department", "ward", "unit"]);
 
 // A transfer is visible to a scoped member when its unit (the reserved bed's
 // node, or the candidate unit recorded at request time) sits inside their
@@ -82,8 +85,28 @@ export const GET = route<{ orgId: string }>(async (req, { orgId }) => {
   }
 
   const bedStatus = (await storeFor(orgId).load()).bedStatus;
+
+  // Units the caller may send a referral from: every clinical node inside
+  // their send scopes, checked against the same structure POST validates
+  // (draft when one exists). Scoped senders with several units must pick one.
+  const sendStructure = await scopeStructure(orgId);
+  const sendMs = memberships.filter(m => (SEND as readonly string[]).includes(m.role));
+  const sendWide = sendMs.some(m => !m.nodeId);
+  const sendScopes = [...new Set(sendMs.map(m => m.nodeId).filter((x): x is string => !!x))];
+  const inSendScope = (nodeId: string) =>
+    sendMs.some(m => !m.nodeId || (!!sendStructure && covers(sendStructure, m.nodeId!, nodeId)));
+  const sendUnits = sendStructure
+    ? sendStructure.nodes.filter(n => UNIT_TYPES.has(n.type) && inSendScope(n.id))
+        .map(n => ({ id: n.id, label: pathOf(sendStructure, n.id).join(" / ") }))
+    : [];
+  const unitChoices = sendUnits.length
+    ? sendUnits
+    : sendScopes.map(id => ({ id, label: sendStructure ? pathOf(sendStructure, id).join(" / ") : id }));
+
   return {
     ...view,
+    sendUnits: unitChoices,
+    sendUnitRequired: !sendWide && sendScopes.length > 1,
     transfers: incoming.map(t => {
       // A held bed that staff report as not free is flagged for reassignment.
       const st = bedStatus[String(t.destination?.bedId)]?.status;
@@ -146,8 +169,11 @@ export const POST = route<{ orgId: string }>(async (req, { orgId }, body) => {
     return h.refer.depart(id, Number(body.etaMinutes));
   }
 
-  // Incoming referral decisions (this hospital is the receiver).
-  const { email, org, memberships } = await member(req, orgId, ["clinician"], { write: true });
+  // Incoming referral decisions (this hospital is the receiver). Recording
+  // arrival or hand-over of a patient already in transit stays allowed while
+  // suspended: it changes no capacity, it records what physically happened.
+  const care = action === "arrive" || action === "handover";
+  const { email, org, memberships } = await member(req, orgId, ["clinician"], { write: !care });
   const h = await hospital(orgId);
   const id = text(body.id, "id");
   const ms = memberships.filter(m => m.role === "clinician");

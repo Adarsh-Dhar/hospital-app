@@ -17,6 +17,8 @@ type View = {
   transfers: T[];
   outgoing: { transfers: T[] };
   receivers: Receiver[];
+  sendUnits?: { id: string; label: string }[];
+  sendUnitRequired?: boolean;
   capacity: { beds?: { id: string; code: string; free: boolean }[] } | Record<string, unknown>;
 };
 
@@ -31,7 +33,7 @@ export default function TransfersPage() {
   const { orgs, reload } = useOrgs();
   const [view, setView] = useState<View | null>(null);
   const [error, setError] = useState("");
-  const [form, setForm] = useState({ receiver: "", patientRef: "", service: "", bed: "icu", urgency: "routine", consentRef: "", report: "" });
+  const [form, setForm] = useState({ receiver: "", patientRef: "", service: "", bed: "icu", urgency: "routine", consentRef: "", report: "", unitNodeId: "" });
 
   const load = useCallback(() => {
     api(`/api/orgs/${orgId}/transfers`).then(setView).catch(e => setError((e as Error).message));
@@ -49,6 +51,11 @@ export default function TransfersPage() {
 
   if (!orgs) return <main><SignInButton onDone={reload} /></main>;
   if (!view) return <main>{error || "Loading…"}</main>;
+
+  const me = orgs.find(o => o.id === orgId);
+  const suspended = me?.status === "suspended";
+  const canSend = !!me?.roles.some(r => ["clinician", "coordinator", "owner", "admin"].includes(r));
+  const canDecide = !!me?.roles.includes("clinician");
 
   const target = view.receivers.find(r => r.url === form.receiver);
   const bedCats = target?.bedCategories?.length ? target.bedCategories : [...BED_CATEGORIES];
@@ -68,10 +75,11 @@ export default function TransfersPage() {
       {error && <p style={{ color: "crimson" }}>{error}</p>}
 
       <h2>Outgoing referrals</h2>
+      {canSend && !suspended && (
       <form
         onSubmit={e => {
           e.preventDefault();
-          run({ action: "request", ...form });
+          run({ action: "request", ...form, unitNodeId: form.unitNodeId || undefined });
         }}
         style={{ border: "1px solid #ccc", padding: "0.6rem", marginBottom: "1rem" }}
       >
@@ -89,6 +97,15 @@ export default function TransfersPage() {
           <select required value={form.bed} onChange={e => setForm({ ...form, bed: e.target.value })}>
             {bedCats.map(c => <option key={c}>{c}</option>)}
           </select>{" "}
+          {(view.sendUnits?.length ?? 0) > 0 && (
+            <>
+              from unit{" "}
+              <select required={!!view.sendUnitRequired} value={form.unitNodeId} onChange={e => setForm({ ...form, unitNodeId: e.target.value })}>
+                <option value="">auto</option>
+                {view.sendUnits!.map(u => <option key={u.id} value={u.id}>{u.label}</option>)}
+              </select>{" "}
+            </>
+          )}
           urgency{" "}
           <select value={form.urgency} onChange={e => setForm({ ...form, urgency: e.target.value })}>
             {["routine", "urgent", "emergency"].map(u => <option key={u}>{u}</option>)}
@@ -105,6 +122,7 @@ export default function TransfersPage() {
         <button disabled={!view.receivers.length}>Send referral</button>
         {!view.receivers.length && <span> — add a partner first</span>}
       </form>
+      )}
 
       <table border={1} cellPadding={6} style={{ borderCollapse: "collapse", marginBottom: "2rem" }}>
         <thead><tr><th>ID</th><th>To</th><th>Patient</th><th>Service</th><th>Bed</th><th>Status</th><th>Unit</th><th>Actions</th></tr></thead>
@@ -119,20 +137,20 @@ export default function TransfersPage() {
               <td><Status t={t} />{t.warning ? ` ⚠ ${t.warning}` : ""}{t.reason ? ` — ${t.reason}` : ""}</td>
               <td>{t.unit ?? t.receipt?.unit ?? ""}</td>
               <td>
-                {t.status === "needs_info" && (
+                {canSend && !suspended && t.status === "needs_info" && (
                   <button onClick={() => {
                     const consentRef = prompt("consent ref");
                     const report = prompt("report summary");
                     if (consentRef !== null && report !== null) run({ action: "info", id: t.id, consentRef, report });
                   }}>send info</button>
                 )}
-                {t.status === "accepted" && (
+                {canSend && !suspended && t.status === "accepted" && (
                   <button onClick={() => {
                     const eta = Number(prompt("ETA minutes", "30"));
                     if (eta) run({ action: "depart", id: t.id, etaMinutes: eta });
                   }}>depart</button>
                 )}
-                {t.status === "en_route" && (
+                {canSend && !suspended && t.status === "en_route" && (
                   <button onClick={() => {
                     const eta = Number(prompt("new ETA minutes"));
                     if (eta) run({ action: "eta", id: t.id, etaMinutes: eta });
@@ -159,7 +177,7 @@ export default function TransfersPage() {
               <td><Status t={t} /></td>
               <td>{t.unit ?? t.receipt?.unit ?? ""}</td>
               <td>
-                {["awaiting_clinician", "expired", "revoked"].includes(t.status) && (
+                {canDecide && !suspended && ["awaiting_clinician", "expired", "revoked"].includes(t.status) && (
                   <>
                     <button onClick={() => {
                       const reason = prompt("question for the referrer");
@@ -176,25 +194,22 @@ export default function TransfersPage() {
                     }}>reject</button>
                   </>
                 )}
-                {t.status === "accepted" && (
-                  <>
-                    <button onClick={() => run({ action: "revoke", id: t.id, reason: "revoked by receiving clinician" })}>revoke</button>{" "}
-                    <button onClick={() => run({ action: "arrive", id: t.id })}>arrived</button>
-                  </>
+                {canDecide && !suspended && t.status === "accepted" && (
+                  <button onClick={() => run({ action: "revoke", id: t.id, reason: "revoked by receiving clinician" })}>revoke</button>
+                )}{" "}
+                {canDecide && !suspended && t.status === "en_route" && (
+                  <button onClick={() => run({ action: "revoke", id: t.id, reason: "revoked in transit" })}>revoke</button>
+                )}{" "}
+                {canDecide && ["accepted", "en_route"].includes(t.status) && (
+                  <button onClick={() => run({ action: "arrive", id: t.id })}>arrived</button>
                 )}
-                {t.status === "en_route" && (
-                  <>
-                    <button onClick={() => run({ action: "revoke", id: t.id, reason: "revoked in transit" })}>revoke</button>{" "}
-                    <button onClick={() => run({ action: "arrive", id: t.id })}>arrived</button>
-                  </>
-                )}
-                {["expired", "revoked"].includes(t.status) && (
+                {canDecide && ["expired", "revoked"].includes(t.status) && (
                   <button onClick={() => {
                     const bedId = prompt("Acceptance lapsed. Free bed id:");
                     if (bedId) run({ action: "arrive", id: t.id, bedId });
                   }}>arrived</button>
                 )}
-                {t.status === "arrived" && <button onClick={() => run({ action: "handover", id: t.id })}>handed over</button>}
+                {canDecide && t.status === "arrived" && <button onClick={() => run({ action: "handover", id: t.id })}>handed over</button>}
               </td>
             </tr>
           ))}

@@ -117,15 +117,12 @@ export function bedCapacity(agent: AgentContext, orgId: string): CapacityProvide
 
     async arrive(t) {
       if (!t.destination?.bedId) return;
-      const store = storeFor(orgId);
-      const data = await store.load();
-      data.bedStatus[t.destination.bedId] = {
+      await storeFor(orgId).saveBeds([{
         bedId: t.destination.bedId,
         status: "occupied",
         updatedAt: Date.now(),
         updatedBy: "arrival",
-      };
-      await store.save(data);
+      }]);
     },
 
     async matchUnits(t) {
@@ -199,11 +196,9 @@ export async function setBedStatus(orgId: string, bedId: string, status: string,
     throw new Error("invalid bed status");
   }
   const store = storeFor(orgId);
-  const data = await store.load();
   const s = await published(store);
   if (!s || !s.beds.some(b => b.id === bedId && b.active)) throw new Error("unknown bed");
-  data.bedStatus[bedId] = { bedId, status: status as BedStatus["status"], updatedAt: Date.now(), updatedBy: by };
-  await store.save(data);
+  await store.saveBeds([{ bedId, status: status as BedStatus["status"], updatedAt: Date.now(), updatedBy: by }]);
   return { ok: true };
 }
 
@@ -216,16 +211,14 @@ export async function confirmUnit(orgId: string, nodeId: string, by: string) {
   if (!s) throw new Error("no published structure");
   const beds = bedsUnder(s, nodeId);
   if (!beds.length) throw new Error("no beds in this unit");
-  for (const b of beds) {
-    const prev = data.bedStatus[b.id];
-    data.bedStatus[b.id] = {
+  await store.saveBeds(
+    beds.map(b => ({
       bedId: b.id,
-      status: prev?.status ?? "unknown",
+      status: (data.bedStatus[b.id]?.status ?? "unknown") as BedStatus["status"],
       updatedAt: Date.now(),
       updatedBy: by,
-    };
-  }
-  await store.save(data);
+    })),
+  );
   return { ok: true, confirmed: beds.length };
 }
 
@@ -242,10 +235,9 @@ export async function primeBedStatus(orgId: string, by: string) {
   const data = await store.load();
   const s = await published(store);
   if (!s) return;
-  for (const b of s.beds) {
-    if (!data.bedStatus[b.id]) {
-      data.bedStatus[b.id] = { bedId: b.id, status: "unknown", updatedAt: Date.now(), updatedBy: by };
-    }
-  }
-  await store.save(data);
+  await store.saveBeds(
+    s.beds
+      .filter(b => !data.bedStatus[b.id])
+      .map(b => ({ bedId: b.id, status: "unknown" as const, updatedAt: Date.now(), updatedBy: by })),
+  );
 }

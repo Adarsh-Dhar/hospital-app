@@ -10,6 +10,10 @@ import type { BedStatus, Structure, StructureStoreData } from "./structure-types
 export interface StructureStore {
   load(): Promise<StructureStoreData>;
   save(data: StructureStoreData): Promise<void>;
+  // Merge bed-status entries without touching draft/versions. Bed status is
+  // live data written on every confirmation, so it gets its own write path
+  // that cannot clobber concurrent updates the way a whole-store save can.
+  saveBeds(entries: BedStatus[]): Promise<void>;
 }
 
 const empty = (): StructureStoreData => ({
@@ -24,19 +28,30 @@ const empty = (): StructureStoreData => ({
 
 function jsonStore(orgId: string): StructureStore {
   const file = path.join(DATA, "orgs", orgId, "structure.json");
+  const read = async (): Promise<StructureStoreData> => {
+    try {
+      return { ...empty(), ...(JSON.parse(fs.readFileSync(file, "utf8")) as StructureStoreData) };
+    } catch {
+      return empty();
+    }
+  };
+  const write = async (data: StructureStoreData) => {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const tmp = `${file}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(data, null, 1), { mode: 0o600 });
+    fs.renameSync(tmp, file);
+  };
   return {
-    async load() {
-      try {
-        return { ...empty(), ...(JSON.parse(fs.readFileSync(file, "utf8")) as StructureStoreData) };
-      } catch {
-        return empty();
-      }
-    },
+    load: read,
+    // A structure save preserves whatever bed status is on disk: bed state is
+    // written through saveBeds and must not be rolled back by a stale draft.
     async save(data) {
-      fs.mkdirSync(path.dirname(file), { recursive: true });
-      const tmp = `${file}.tmp`;
-      fs.writeFileSync(tmp, JSON.stringify(data, null, 1), { mode: 0o600 });
-      fs.renameSync(tmp, file);
+      await write({ ...data, bedStatus: (await read()).bedStatus });
+    },
+    async saveBeds(entries) {
+      const data = await read();
+      for (const st of entries) data.bedStatus[st.bedId] = st;
+      await write(data);
     },
   };
 }
@@ -105,10 +120,19 @@ async function savePg(orgId: string, data: StructureStoreData): Promise<void> {
         ],
       );
     }
-    await query("DELETE FROM bed_status WHERE org_id = $1", [orgId]);
-    for (const st of Object.values(data.bedStatus)) {
+    // bed_status is deliberately untouched here: live bed state is written
+    // through saveBeds so concurrent confirmations cannot be lost to a
+    // stale whole-store rewrite.
+  });
+}
+
+async function saveBedsPg(orgId: string, entries: BedStatus[]): Promise<void> {
+  if (!entries.length) return;
+  await tx(async query => {
+    for (const st of entries) {
       await query(
-        "INSERT INTO bed_status (org_id, bed_id, status, updated_at, updated_by) VALUES ($1,$2,$3,$4,$5)",
+        `INSERT INTO bed_status (org_id, bed_id, status, updated_at, updated_by) VALUES ($1,$2,$3,$4,$5)
+         ON CONFLICT (org_id, bed_id) DO UPDATE SET status=$3, updated_at=$4, updated_by=$5`,
         [orgId, st.bedId, st.status, new Date(st.updatedAt), st.updatedBy],
       );
     }
@@ -123,7 +147,11 @@ export function storeFor(orgId: string): StructureStore {
 }
 
 function pgStore(orgId: string): StructureStore {
-  return { load: () => loadPg(orgId), save: data => savePg(orgId, data) };
+  return {
+    load: () => loadPg(orgId),
+    save: data => savePg(orgId, data),
+    saveBeds: entries => saveBedsPg(orgId, entries),
+  };
 }
 
 export async function published(store: StructureStore): Promise<Structure | null> {
