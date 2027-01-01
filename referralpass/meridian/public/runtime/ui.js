@@ -248,6 +248,8 @@ fieldset.ns-w-row{min-width:0;margin:0;padding:0;border:0}
 .ns-send.ns-send-steering{background:var(--ns-accent,var(--ns-primary,#2563eb))}
 .ns-msg.user.ns-steering-message{outline:1px solid color-mix(in srgb,currentColor 35%,transparent);outline-offset:-3px}
 .ns-msg.bot.ns-private-note{border:1px dashed var(--ns-border,#c8c8c8);background:transparent}
+.ns-retry-btn{margin-top:8px;padding:5px 14px;background:var(--ns-primary,#2563eb);color:#fff;border:0;border-radius:8px;cursor:pointer;font-weight:600;font-size:13px}
+.ns-retry-btn:disabled{opacity:.5;cursor:default}
 .ns-private-note strong{display:block;font-size:13px;margin-bottom:4px}
 .ns-private-note .ns-private-value{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-weight:600;letter-spacing:.03em}
 .ns-right{display:flex;flex-direction:column;gap:12px;min-height:0}
@@ -635,7 +637,7 @@ export function mountApp(root, { engine, trace, manifest, connect = null }) {
     newChatBtn.disabled = active;
   }
 
-  async function runUserTurn(text, interaction) {
+  async function runUserTurn(text, interaction, opts) {
     if (actionSubmissionBusy) return false;
     if (interaction?.executeActions) {
       if (activeTurnStream) return false;
@@ -655,7 +657,7 @@ export function mountApp(root, { engine, trace, manifest, connect = null }) {
     if (!text || activeTurnStream) return false;
     if (!await validateConfiguredModel()) return false;
     input.value = "";
-    addBubble(msgs, "user", text);
+    if (!opts?.skipUserBubble) addBubble(msgs, "user", text);
     currentBot = null;
     // The engine adds the private context it keeps for this chat.
     const stream = engine.streamTurn(text, { interaction });
@@ -677,10 +679,22 @@ export function mountApp(root, { engine, trace, manifest, connect = null }) {
       if (!clean) currentBot.remove();
       renderPresentation(msgs, result.presentation, runUserTurn, result.turnId);
       renderPrivateNote(msgs, result.privateData);
+      persistChatTurn(text, clean || "(response shown as widgets)", result.turnId);
       requestAnimationFrame(() => { msgs.scrollTop = msgs.scrollHeight; });
     } catch (err) {
       turnStatusController.clear();
-      addBubble(msgs, "bot", "⚠️ " + err.message);
+      const bubble = addBubble(msgs, "bot", "⚠️ " + err.message);
+      const retryBtn = document.createElement("button");
+      retryBtn.className = "ns-retry-btn";
+      retryBtn.type = "button";
+      retryBtn.textContent = "Retry";
+      retryBtn.addEventListener("click", () => {
+        retryBtn.disabled = true;
+        bubble.remove();
+        runUserTurn(text, interaction, { skipUserBubble: true });
+      });
+      bubble.appendChild(document.createElement("br"));
+      bubble.appendChild(retryBtn);
     } finally {
       turnStatusController.clear();
       if (activeTurnStream === stream) activeTurnStream = null;
@@ -703,6 +717,40 @@ export function mountApp(root, { engine, trace, manifest, connect = null }) {
     }
     return runUserTurn(text);
   };
+
+  // Save each finished turn server-side (SQLite via /api/chat-history) so the
+  // conversation survives reloads. Fire-and-forget: a failed save never breaks chat.
+  function persistChatTurn(userText, assistantText, turnId) {
+    try {
+      fetch("/api/chat-history", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ user: userText, assistant: assistantText, turnId }),
+      }).catch(() => {});
+    } catch {}
+  }
+
+  // Restore saved turns on load: show them as bubbles and seed engine.history so
+  // the model keeps its conversation context across reloads.
+  (async () => {
+    try {
+      const res = await fetch("/api/chat-history");
+      if (!res.ok) return;
+      const turns = await res.json();
+      if (!Array.isArray(turns) || !turns.length) return;
+      for (const t of turns.slice(-30)) {
+        addBubble(msgs, "user", t.user_text);
+        const bubble = addBubble(msgs, "bot", t.assistant_text);
+        renderMarkdown(bubble, t.assistant_text);
+      }
+      for (const t of turns.slice(-12)) {
+        engine.history.push({ role: "user", content: t.user_text });
+        engine.history.push({ role: "assistant", content: t.assistant_text });
+      }
+      if (engine.history.length > 24) engine.history = engine.history.slice(-24);
+      msgs.scrollTop = msgs.scrollHeight;
+    } catch {}
+  })();
 
   sendBtn.addEventListener("click", send);
   input.addEventListener("keydown", (e) => {

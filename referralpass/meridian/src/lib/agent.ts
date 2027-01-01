@@ -41,6 +41,7 @@ export interface MeridianTransfer extends Json {
   receipt?: Json;
   eta?: number;
   etaAt?: number;
+  receivedAt?: number;
 }
 
 export interface Capacity {

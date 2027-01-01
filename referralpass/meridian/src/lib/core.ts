@@ -82,6 +82,7 @@ export async function handleA2A(msg: SignedMessage): Promise<SignedMessage> {
         consentRef: b.consentRef,
         report: b.report,
         status: "",
+        receivedAt: Date.now(),
       } as Transfer;
       agent.state.transfers[t.id] = t;
       if (!SERVICES.includes(String(t.service))) {
@@ -194,7 +195,8 @@ export function decide(
     return set(t, "rejected", { clinician, reason });
   }
   if (action === "ask") {
-    need(s === "awaiting_clinician" && reason?.trim(), "a question is required while awaiting review");
+    need(s === "awaiting_clinician", `cannot ask while ${s} — questions are only possible during clinician review`);
+    need(reason?.trim(), "a question is required");
     t.reason = reason;
     return set(t, "needs_info", { clinician, question: reason });
   }

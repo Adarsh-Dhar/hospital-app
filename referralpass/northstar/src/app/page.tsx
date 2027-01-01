@@ -26,6 +26,7 @@ interface Transfer {
   reason?: string;
   warning?: string;
   receipt?: Receipt;
+  requestedAt?: number;
 }
 
 interface AuditEntry {
@@ -99,6 +100,9 @@ function TransferCard({ t, onChanged }: { t: Transfer; onChanged: () => void }) 
         </div>
         <Badge status={t.status} />
       </div>
+      <p className="mt-1 text-xs text-slate-400">
+        requested {t.requestedAt ? new Date(t.requestedAt).toLocaleString() : "—"}
+      </p>
       <dl className="mt-2 grid grid-cols-2 gap-x-4 gap-y-1 text-sm text-slate-600 sm:grid-cols-4">
         <div><dt className="text-xs text-slate-400">service</dt><dd>{t.service}</dd></div>
         <div><dt className="text-xs text-slate-400">bed</dt><dd>{t.bed}</dd></div>

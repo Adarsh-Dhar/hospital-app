@@ -18,10 +18,19 @@ export class AssistantMount {
     const status = document.querySelector("#assistant-status");
     const siteBase = new URL("./", import.meta.url).href;
     try {
+      // Server-provided LLM config (.env) takes precedence over the saved BYOK
+      // profile; when absent the visitor's own settings apply as before.
+      let envLlm = {};
+      try {
+        envLlm = await (await fetch("/api/llm-config")).json();
+      } catch {}
       const { boot } = await import("./runtime/index.js");
       const booted = await boot("#agent-app", {
         originUrl: siteBase,
         sandboxWorkerUrl: new URL("runtime/sandbox-worker.js", siteBase).href,
+        byokKey: envLlm.key,
+        router: envLlm.router,
+        model: envLlm.model,
       });
       AssistantMount.engine = booted.engine;
       AssistantMount.defaultReview = booted.engine.onActionConfirm;

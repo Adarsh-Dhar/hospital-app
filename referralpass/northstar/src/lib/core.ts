@@ -64,6 +64,7 @@ export function viewTransfer(t: Transfer): Json {
     reason: t.reason,
     warning: t.warning,
     receipt: t.receipt,
+    requestedAt: t.requestedAt,
   };
 }
 
@@ -79,7 +80,7 @@ export async function requestTransfer(p: Json): Promise<Transfer> {
     throw new Error("receiver does not support this protocol or service");
   }
   const id = `TR-${crypto.randomUUID().slice(0, 8)}`;
-  const t = { ...pick(p), id, status: "sending", missing: [] } as Transfer;
+  const t = { ...pick(p), id, status: "sending", missing: [], requestedAt: Date.now() } as Transfer;
   agent.state.transfers[id] = t;
   agent.log("request.approved", { id, by: p.approvedBy });
   agent.log(man ? "discovery.ok" : "discovery.offline", {

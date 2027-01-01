@@ -287,3 +287,46 @@ export function handleMe(auth: Auth, req: Request): Response {
   const s = sessionFromRequest(req, auth);
   return s ? Response.json({ user: { username: s.username, role: s.role } }) : unauthorized();
 }
+
+// ---------------------------------------------------------------------------
+// Server-side LLM config for the browser assistant. The key still ends up in
+// the browser (same as BYOK), but the operator can keep it in .env instead of
+// pasting it into each hospital's AI settings panel.
+
+export interface LlmConfig {
+  key: string;
+  router: string;
+  model: string;
+}
+
+const LLM_PROVIDERS: { prefixes: string[]; router: string; model: string }[] = [
+  // AI Studio now issues "AQ." keys; older keys start with "AIza".
+  { prefixes: ["AIza", "AQ."], router: "https://generativelanguage.googleapis.com/v1beta/openai", model: "models/gemini-3.8-flash" },
+  { prefixes: ["gsk_"], router: "https://api.groq.com/openai/v1", model: "openai/gpt-oss-120b" },
+  { prefixes: ["sk-or-"], router: "https://openrouter.ai/api/v1", model: "google/gemma-4-31b-it:free" },
+  { prefixes: ["sk-ant-"], router: "https://api.anthropic.com/v1", model: "claude-sonnet-4-6" },
+  { prefixes: ["sk-proj-", "sk-svcacct-"], router: "https://api.openai.com/v1", model: "gpt-5.5" },
+  // Otari EU keys start with "otk_v1_eu_" and must hit the EU gateway (checked first).
+  { prefixes: ["otk_v1_eu_"], router: "https://eu.api.otari.ai/api/v1", model: "alibaba/qwen3.8-flash" },
+  { prefixes: ["otk_"], router: "https://api.otari.ai/api/v1", model: "alibaba/qwen3.8-flash" },
+];
+
+const LLM_KEY_ENVS = [
+  "LLM_API_KEY",
+  "GOOGLE_AI_API_KEY",
+  "GROQ_API_KEY",
+  "OPENROUTER_API_KEY",
+  "OPENAI_API_KEY",
+  "ANTHROPIC_API_KEY",
+  "OTARI_API_KEY",
+];
+
+export function llmConfigFromEnv(env: NodeJS.ProcessEnv = process.env, hospitalKeyEnv?: string): LlmConfig | null {
+  const candidates = [...(hospitalKeyEnv ? [hospitalKeyEnv] : []), ...LLM_KEY_ENVS];
+  const key = candidates.map(name => (env[name] || "").trim()).find(Boolean) || "";
+  if (!key) return null;
+  const provider = LLM_PROVIDERS.find(p => p.prefixes.some(prefix => key.startsWith(prefix)));
+  const router = (env.LLM_ROUTER || "").trim() || provider?.router || "";
+  const model = (env.LLM_MODEL || "").trim() || provider?.model || "";
+  return { key, router, model };
+}

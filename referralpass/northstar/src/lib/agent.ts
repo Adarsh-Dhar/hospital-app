@@ -39,6 +39,7 @@ export interface Transfer extends Json {
   receipt?: Json;
   ackedAt?: number;
   proof?: unknown;
+  requestedAt?: number;
 }
 
 export function pickTransfer(t: Transfer): Json {

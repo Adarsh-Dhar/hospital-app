@@ -27,6 +27,7 @@ interface Transfer {
   missing?: string[];
   receipt?: Receipt;
   eta?: number;
+  receivedAt?: number;
 }
 
 interface CapacityInfo {
@@ -51,6 +52,20 @@ interface AppState {
 const BEDS = ["icu", "general"];
 const ACTIONS = ["accept", "reject", "ask", "revoke", "arrive", "handover"] as const;
 type Action = (typeof ACTIONS)[number];
+
+// Mirrors the transition rules in lib/core.ts decide(): only these actions are
+// valid from each status, so the UI does not offer buttons the server would reject.
+const ACTIONS_BY_STATUS: Record<string, Action[]> = {
+  awaiting_clinician: ["accept", "reject", "ask"],
+  needs_info: ["reject"],
+  accepted: ["accept", "revoke", "arrive"],
+  expired: ["accept", "arrive"],
+  revoked: ["accept", "arrive"],
+  en_route: ["accept", "revoke", "arrive"],
+  arrived: ["handover"],
+  handed_over: [],
+  rejected: [],
+};
 
 const CAPACITY_TONE: Record<string, string> = {
   verified: "text-emerald-700",
@@ -123,6 +138,9 @@ function TransferCard({
         </div>
         <Badge status={t.status} />
       </div>
+      <p className="mt-1 text-xs text-slate-400">
+        received {t.receivedAt ? new Date(t.receivedAt).toLocaleString() : "—"}
+      </p>
       <dl className="mt-2 grid grid-cols-2 gap-x-4 gap-y-1 text-sm text-slate-600 sm:grid-cols-4">
         <div><dt className="text-xs text-slate-400">service</dt><dd>{t.service}</dd></div>
         <div><dt className="text-xs text-slate-400">bed</dt><dd>{t.bed}</dd></div>
@@ -141,7 +159,7 @@ function TransferCard({
       ) : null}
 
       <div className="mt-3 flex flex-wrap gap-2">
-        {ACTIONS.map(a => (
+        {(ACTIONS_BY_STATUS[t.status] ?? []).map(a => (
           <GhostButton key={a} disabled={busy} onClick={() => run(a)}>
             {a}
           </GhostButton>

@@ -124,12 +124,28 @@ export class LlmClient {
       if (hostOf(this.baseUrl) === "api.anthropic.com") {
         headers["anthropic-dangerous-direct-browser-access"] = "true";
       }
-      const resp = await fetch(`${this.baseUrl}/chat/completions`, {
-        method: "POST",
-        headers,
-        body: JSON.stringify(body),
-        signal,
-      });
+      // Free-tier providers rate-limit per minute and shed load with 429/503.
+      // The agent loop issues several calls per message, so retry those statuses
+      // with backoff (honoring Retry-After) instead of failing the whole turn.
+      const MAX_ATTEMPTS = 4;
+      let resp = null;
+      for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
+        signal?.throwIfAborted?.();
+        resp = await fetch(`${this.baseUrl}/chat/completions`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify(body),
+          signal,
+        });
+        if (resp.ok || (resp.status !== 429 && resp.status !== 503) || attempt === MAX_ATTEMPTS - 1) break;
+        const retryAfter = Number(resp.headers.get("Retry-After"));
+        const waitMs = Number.isFinite(retryAfter) && retryAfter > 0
+          ? retryAfter * 1000
+          : Math.min(2000 * 2 ** attempt + Math.floor(Math.random() * 500), 20000);
+        this.trace?.update(span, { status: "retry", httpStatus: resp.status, retryAfterMs: waitMs, attempt: attempt + 1 });
+        await resp.body?.cancel().catch(() => {});
+        await new Promise((resolve) => setTimeout(resolve, waitMs));
+      }
       if (!resp.ok) {
         const txt = await resp.text().catch(() => "");
         // A publisher-funded router's plain-text refusal (its free allowance is used
