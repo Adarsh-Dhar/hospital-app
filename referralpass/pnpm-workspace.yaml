@@ -2,9 +2,14 @@ packages:
   - "packages/*"
   - "northstar"
   - "meridian"
+  - "network"
   - "console"
 
 fetchTimeout: 600000
 fetchRetries: 5
 fetchRetryMintimeout: 15000
 fetchRetryMaxtimeout: 120000
+
+allowBuilds:
+  "@firebase/util": false
+  protobufjs: false

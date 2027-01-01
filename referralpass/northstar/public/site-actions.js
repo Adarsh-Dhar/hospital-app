@@ -23,6 +23,7 @@ class SiteActions {
     actions.register(SiteActions.sendInfoAction());
     actions.register(SiteActions.reportEtaAction());
     actions.register(SiteActions.departAction());
+    actions.register(SiteActions.listReceiversAction());
   }
 
   static referralStateAction() {
@@ -54,6 +55,20 @@ class SiteActions {
     };
   }
 
+  static listReceiversAction() {
+    return {
+      name: "list_receivers",
+      description: "List the receiving hospitals a request can be sent to, with each one's url and services. Changes nothing. Call it before request_transfer.",
+      effect: "read",
+      inputSchema: { type: "object", properties: {}, additionalProperties: false },
+      execute: async () => {
+        const r = await fetch("/api/receivers");
+        if (!r.ok) return { ok: false, reason: "sign in required" };
+        return { ok: true, receivers: await r.json() };
+      },
+    };
+  }
+
   static requestTransferAction() {
     return {
       name: "request_transfer",
@@ -66,7 +81,8 @@ class SiteActions {
         properties: {
           patientRef: { type: "string", minLength: 1, maxLength: 60, description: "Synthetic patient reference from the visitor, such as SIM-PAT-001." },
           approvedBy: { type: "string", minLength: 1, maxLength: 80, description: "The approving clinician's name, from the visitor." },
-          service: { type: "string", enum: ["neurosurgery", "cardiology", "trauma"], description: "The specialist service needed." },
+          receiver: { type: "string", description: "Receiving hospital url from website_list_receivers. Omit for the default partner." },
+          service: { type: "string", description: "A service that the chosen receiver lists." },
           bed: { type: "string", enum: ["icu", "general"], description: "The bed type required." },
           urgency: { type: "string", enum: ["high", "routine"], description: "How urgent the transfer is." },
           consentRef: { type: "string", maxLength: 80, description: "Consent reference, if the visitor has one." },

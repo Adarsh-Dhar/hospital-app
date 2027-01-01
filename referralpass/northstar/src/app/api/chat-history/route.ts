@@ -1,10 +1,11 @@
+import { auth, SESSION_ROLES } from "@/lib/auth";
+import { requireSession, unauthorized } from "@referralpass/protocol";
 import { DatabaseSync } from "node:sqlite";
 import fs from "node:fs";
 import path from "node:path";
 
 // Persists assistant chat turns in a local SQLite database (data/chats.db),
-// separate per hospital app. No auth: same exposure level as the public
-// agent manifest — this is a local demo.
+// separate per hospital app. Staff session required.
 export const dynamic = "force-dynamic";
 
 const dir = process.env.DATA_DIR || path.join(process.cwd(), "data");
@@ -23,7 +24,8 @@ db.exec(`
 
 const MAX_FIELD = 20000;
 
-export function GET() {
+export function GET(req: Request) {
+  if (!requireSession(req, auth, SESSION_ROLES)) return unauthorized();
   const rows = db
     .prepare("SELECT at, user_text, assistant_text, turn_id FROM chats ORDER BY id DESC LIMIT 100")
     .all() as { at: string; user_text: string; assistant_text: string; turn_id: string | null }[];
@@ -31,6 +33,7 @@ export function GET() {
 }
 
 export async function POST(req: Request) {
+  if (!requireSession(req, auth, SESSION_ROLES)) return unauthorized();
   const body = (await req.json().catch(() => ({}))) as {
     user?: string;
     assistant?: string;

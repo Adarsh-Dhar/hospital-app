@@ -51,7 +51,7 @@ export interface AgentContext {
   log(event: string, detail?: Json): void;
   intact(): boolean;
   sign(to: string, type: string, body: Json, re?: string): SignedMessage;
-  verify(msg: SignedMessage, peer: string): Promise<SignedMessage>;
+  verify(msg: SignedMessage, peers: string | string[]): Promise<SignedMessage>;
   getJSON<T = unknown>(url: string, init?: RequestInit & { timeoutMs?: number }): Promise<T>;
 }
 
@@ -124,9 +124,10 @@ export function createAgent(opts: CreateAgentOptions): AgentContext {
     return { ...m, sig };
   };
 
-  // Trust only the configured peer; its public key comes from its manifest.
-  const verify = async (msg: SignedMessage, peer: string): Promise<SignedMessage> => {
-    if (msg.from !== peer || msg.to !== url) throw new Error("untrusted sender or wrong recipient");
+  // Trust only allow-listed peers; the key is fetched only after the sender passes the list.
+  const verify = async (msg: SignedMessage, peers: string | string[]): Promise<SignedMessage> => {
+    const peer = [peers].flat().find(p => p === msg.from);
+    if (!peer || msg.to !== url) throw new Error("untrusted sender or wrong recipient");
     const man = await getJSON<{ publicKey: string }>(`${peer}/.well-known/agent.json`);
     const { sig, ...rest } = msg;
     const ok = crypto.verify(null, messageBytes(rest), man.publicKey, Buffer.from(sig, "base64"));
@@ -203,7 +204,6 @@ export interface Auth {
 export function createAuth(opts: { usersEnv?: string; secretEnv?: string; cookieName?: string; env?: NodeJS.ProcessEnv }): Auth {
   const env = opts.env ?? process.env;
   const cookieName = opts.cookieName ?? "rp_session";
-  const secret = env[opts.secretEnv ?? "SESSION_SECRET"] || "dev-only-insecure-secret";
   const users = (): AuthUser[] => {
     try {
       const raw = env[opts.usersEnv ?? "AUTH_USERS"];
@@ -216,8 +216,12 @@ export function createAuth(opts: { usersEnv?: string; secretEnv?: string; cookie
       return [];
     }
   };
-  const signValue = (payload: string) =>
-    crypto.createHmac("sha256", secret).update(payload).digest("base64url");
+  // Resolved on use so `next build` works without secrets; production never falls back.
+  const signValue = (payload: string) => {
+    const secret = env[opts.secretEnv ?? "SESSION_SECRET"] || (env.NODE_ENV === "production" ? "" : "dev-only-insecure-secret");
+    if (!secret) throw new Error("session secret is not configured");
+    return crypto.createHmac("sha256", secret).update(payload).digest("base64url");
+  };
   return {
     users,
     login(username, password) {
@@ -231,7 +235,10 @@ export function createAuth(opts: { usersEnv?: string; secretEnv?: string; cookie
       const raw = header?.split(";").map(c => c.trim()).find(c => c.startsWith(`${cookieName}=`))?.slice(cookieName.length + 1);
       if (!raw) return null;
       const [payload, sig] = raw.split(".");
-      if (!payload || !sig || signValue(payload) !== sig) return null;
+      if (!payload || !sig) return null;
+      const a = Buffer.from(signValue(payload));
+      const b = Buffer.from(sig);
+      if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
       try {
         const session = JSON.parse(Buffer.from(payload, "base64url").toString()) as Session;
         return session.exp > Date.now() ? session : null;
