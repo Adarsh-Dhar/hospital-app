@@ -15,7 +15,7 @@ export async function POST(req: Request) {
     };
     if (!id || !action) throw new Error("id and action are required");
     // Attribution comes from the signed-in account, never from the request body.
-    const t = decide(id, action, session.username, reason ?? "", Boolean(specialistConfirmed));
+    const t = await decide(id, action, session.username, reason ?? "", Boolean(specialistConfirmed));
     return Response.json({ ok: true, status: t.status });
   } catch (e) {
     return Response.json({ error: (e as Error).message }, { status: 400 });

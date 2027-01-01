@@ -42,6 +42,24 @@ logins — gitignored, never commit.
 - `console/` — launcher/status page only; the old path-prefix proxy was removed
   (Next.js apps can't be mounted under a subpath).
 
+## Network app and Postgres
+
+The `network/` app (:4003) onboards many hospitals. Its organisation registry,
+structure drafts/versions, bed status and invitations live in Postgres when
+`DATABASE_URL` is set (`network/.env`), and fall back to JSON files under
+`network/data/` otherwise. Per-hospital transfer state (the signed `/a2a`
+ledger) still lives in `data/orgs/<orgId>/state.json`.
+
+Local Postgres via Docker:
+
+```
+docker compose up -d db     # postgres:17 on localhost:5436 (5432/5433/5434/5435
+                            # are taken by other local databases on this machine)
+```
+
+`db/schema.sql` is applied automatically on first boot. Connection string:
+`postgres://referralpass:referralpass@localhost:5436/referralpass`.
+
 ## The agentic web layer
 
 Each hospital is an open agentic website: a public agent network that runs in the

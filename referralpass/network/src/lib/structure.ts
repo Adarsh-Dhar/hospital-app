@@ -364,14 +364,28 @@ export function validate(s: Structure): string[] {
   return errors;
 }
 
-// Services the whole hospital offers: union of every node's codes.
+// Services the whole hospital offers: union of service codes on nodes that
+// are active with every ancestor active — a deactivated department must not
+// keep advertising its services to partner hospitals.
 export function hospitalServices(s: Structure): string[] {
-  return [...new Set(s.nodes.flatMap(n => n.serviceCodes))];
+  return [
+    ...new Set(
+      s.nodes
+        .filter(n => nodePath(s, n.id).every(x => x.active))
+        .flatMap(n => n.serviceCodes),
+    ),
+  ];
 }
 
+// Bed categories the hospital can actually serve: types used by at least one
+// active bed sitting on an active path.
 export function bedCategories(s: Structure): string[] {
-  const cats = new Set(s.bedTypes.map(t => t.category));
-  return [...cats];
+  const usable = new Set(
+    s.beds
+      .filter(b => b.active && nodePath(s, b.nodeId).every(n => n.active))
+      .map(b => b.bedTypeId),
+  );
+  return [...new Set(s.bedTypes.filter(t => usable.has(t.id)).map(t => t.category))];
 }
 
 // ---------------------------------------------------------------------------
@@ -383,8 +397,11 @@ export function publish(
   data: StructureStoreData,
   heldBedIds: Set<string>,
   by: string,
+  opts: { revision?: number } = {},
 ): { version: number; services: string[] } {
   const draft = draftOf(data);
+  // A stale editor must not publish someone else's unreviewed changes.
+  requireRevision(draft, opts.revision);
   const errors = validate(draft);
   if (errors.length) throw new Error(`invalid structure: ${errors.slice(0, 5).join("; ")}`);
 
@@ -407,6 +424,8 @@ export function publish(
     ...draft,
     version,
     revision: draft.revision,
+    publishedBy: by,
+    publishedAt: Date.now(),
     nodes: draft.nodes.map(n => ({ ...n, serviceCodes: [...n.serviceCodes] })),
     bedTypes: draft.bedTypes.map(t => ({ ...t })),
     beds: draft.beds.map(b => ({ ...b, capabilities: [...b.capabilities] })),
@@ -414,6 +433,5 @@ export function publish(
   data.versions[version] = snapshot;
   // The draft stays as the working copy for the next revision; only the
   // published snapshot is immutable.
-  void by;
   return { version, services: hospitalServices(snapshot) };
 }

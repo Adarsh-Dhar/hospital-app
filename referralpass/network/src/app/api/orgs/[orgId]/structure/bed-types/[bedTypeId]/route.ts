@@ -6,24 +6,24 @@ import { storeFor } from "@/lib/structure-store";
 const EDITORS = ["owner", "admin", "structure_manager"] as const;
 type P = { orgId: string; bedTypeId: string };
 
-export const PATCH = route<P>((req, { orgId, bedTypeId }, body) => {
-  member(req, orgId, [...EDITORS], { write: true, wide: true });
+export const PATCH = route<P>(async (req, { orgId, bedTypeId }, body) => {
+  await member(req, orgId, [...EDITORS], { write: true, wide: true });
   const store = storeFor(orgId);
-  const data = store.load();
+  const data = await store.load();
   const bedType = updateBedType(data, bedTypeId, {
     label: body.label !== undefined ? String(body.label) : undefined,
     category: body.category !== undefined ? String(body.category) : undefined,
     revision: Number.isInteger(body.revision) ? Number(body.revision) : undefined,
   });
-  store.save(data);
+  await store.save(data);
   return { ok: true, bedType };
 });
 
-export const DELETE = route<P>((req, { orgId, bedTypeId }, body) => {
-  member(req, orgId, [...EDITORS], { write: true, wide: true });
+export const DELETE = route<P>(async (req, { orgId, bedTypeId }, body) => {
+  await member(req, orgId, [...EDITORS], { write: true, wide: true });
   const store = storeFor(orgId);
-  const data = store.load();
+  const data = await store.load();
   removeBedType(data, bedTypeId, Number.isInteger(body.revision) ? Number(body.revision) : undefined);
-  store.save(data);
+  await store.save(data);
   return { ok: true };
 });

@@ -7,11 +7,11 @@ const EDITORS = ["owner", "admin", "structure_manager"] as const;
 
 // POST adds one bed (codes: ["A-1"]) or a numbered range
 // ({prefix:"ICU", from:1, to:10, pad:2} -> ICU-01..ICU-10).
-export const POST = route<{ orgId: string }>((req, { orgId }, body) => {
+export const POST = route<{ orgId: string }>(async (req, { orgId }, body) => {
   const nodeId = text(body.nodeId, "nodeId");
-  member(req, orgId, [...EDITORS], { write: true, nodeId });
+  await member(req, orgId, [...EDITORS], { write: true, nodeId });
   const store = storeFor(orgId);
-  const data = store.load();
+  const data = await store.load();
   const beds = addBeds(data, {
     nodeId,
     bedTypeId: text(body.bedTypeId, "bedTypeId"),
@@ -22,6 +22,6 @@ export const POST = route<{ orgId: string }>((req, { orgId }, body) => {
     pad: Number.isInteger(body.pad) ? Number(body.pad) : undefined,
     revision: Number.isInteger(body.revision) ? Number(body.revision) : undefined,
   });
-  store.save(data);
+  await store.save(data);
   return { ok: true, beds };
 });

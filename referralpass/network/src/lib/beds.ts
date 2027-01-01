@@ -2,7 +2,7 @@
 // CapacityProvider on top of each hospital's published structure. Bed status
 // is live data (confirmed by staff, per unit) and survives republishing.
 import type { AgentContext } from "@referralpass/protocol";
-import type { CapacityProvider, Destination, Transfer } from "@referralpass/protocol/receiver";
+import type { CapacityProvider, CapacityState, Destination, Transfer } from "@referralpass/protocol/receiver";
 import { storeFor, published } from "./structure-store";
 import {
   bedsUnder,
@@ -15,9 +15,9 @@ import type { Bed, BedStatus, Structure } from "./structure-types";
 const STALE = Number(process.env.BED_STALE_MS || 4 * 3600e3);
 const ACTIVE_HOLD = ["accepted", "en_route"];
 
-const live = (orgId: string) => {
+const live = async (orgId: string) => {
   const store = storeFor(orgId);
-  return { store, data: store.load(), structure: published(store) };
+  return { store, data: await store.load(), structure: await published(store) };
 };
 
 function isFresh(st: BedStatus | undefined): boolean {
@@ -63,44 +63,44 @@ function candidates(s: Structure, bedCategory: string, service: string): Candida
   return out;
 }
 
-function bedState(orgId: string, c: Candidate, data: ReturnType<typeof live>["data"], held: Set<string>) {
+function bedState(c: Candidate, data: Awaited<ReturnType<typeof live>>["data"], held: Set<string>) {
   const st = data.bedStatus[c.bed.id];
   const free = st?.status === "available" && !held.has(c.bed.id);
   return { st, fresh: isFresh(st), free };
 }
 
 export function bedCapacity(agent: AgentContext, orgId: string): CapacityProvider {
-  const match = (t: Pick<Transfer, "bed" | "service">): Candidate[] => {
-    const { structure } = live(orgId);
+  const match = async (t: Pick<Transfer, "bed" | "service">): Promise<Candidate[]> => {
+    const { structure } = await live(orgId);
     if (!structure) return [];
     return candidates(structure, String(t.bed), String(t.service));
   };
 
   return {
-    accepts(bed, service) {
-      return match({ bed, service } as Transfer).length > 0;
+    async accepts(bed, service) {
+      return (await match({ bed, service } as Transfer)).length > 0;
     },
 
-    state(t) {
-      const { data, structure } = live(orgId);
+    async state(t): Promise<CapacityState> {
+      const { data, structure } = await live(orgId);
       if (!structure) return "unknown";
-      const cs = match(t);
+      const cs = await match(t);
       if (!cs.length) return "unknown";
       const held = heldBedIds(agent);
       held.delete(t.id); // re-accepting must not block on its own hold
-      const states = cs.map(c => bedState(orgId, c, data, held));
+      const states = cs.map(c => bedState(c, data, held));
       if (states.some(x => x.fresh && x.free)) return "verified";
       if (states.some(x => !x.fresh)) return "stale";
       return "unavailable";
     },
 
-    reserve(t, choice) {
-      const { data, structure } = live(orgId);
+    async reserve(t, choice) {
+      const { data, structure } = await live(orgId);
       if (!structure) throw new Error("no published structure");
       const held = heldBedIds(agent);
       held.delete(t.id); // re-accepting the same transfer must not block itself
-      const cs = match(t).filter(c => {
-        const x = bedState(orgId, c, data, held);
+      const cs = (await match(t)).filter(c => {
+        const x = bedState(c, data, held);
         return x.fresh && x.free;
       });
       const pick = choice ? cs.find(c => c.bed.id === choice) : cs[0];
@@ -115,25 +115,25 @@ export function bedCapacity(agent: AgentContext, orgId: string): CapacityProvide
       return { ref: `BED-${pick.bed.code}-${Date.now()}`, destination };
     },
 
-    arrive(t) {
+    async arrive(t) {
       if (!t.destination?.bedId) return;
       const store = storeFor(orgId);
-      const data = store.load();
+      const data = await store.load();
       data.bedStatus[t.destination.bedId] = {
         bedId: t.destination.bedId,
         status: "occupied",
         updatedAt: Date.now(),
         updatedBy: "arrival",
       };
-      store.save(data);
+      await store.save(data);
     },
 
-    matchUnits(t) {
-      return [...new Set(match(t).map(c => c.nodeId))];
+    async matchUnits(t) {
+      return [...new Set((await match(t)).map(c => c.nodeId))];
     },
 
-    summary() {
-      const { data, structure } = live(orgId);
+    async summary() {
+      const { data, structure } = await live(orgId);
       if (!structure) return { beds: [], published: false };
       const held = heldBedIds(agent);
       return {
@@ -143,7 +143,7 @@ export function bedCapacity(agent: AgentContext, orgId: string): CapacityProvide
           .filter(b => b.active)
           .map(b => {
             const type = structure.bedTypes.find(t => t.id === b.bedTypeId);
-            const x = bedState(orgId, { bed: b, type: type!, nodeId: b.nodeId, path: [] }, data, held);
+            const x = bedState({ bed: b, type: type!, nodeId: b.nodeId, path: [] }, data, held);
             return {
               id: b.id,
               code: b.code,
@@ -165,8 +165,8 @@ export function bedCapacity(agent: AgentContext, orgId: string): CapacityProvide
 // ---------------------------------------------------------------------------
 // Staff-facing bed operations used by the API routes.
 
-export function listBeds(orgId: string) {
-  const { data, structure } = live(orgId);
+export async function listBeds(orgId: string) {
+  const { data, structure } = await live(orgId);
   if (!structure) return { published: false, beds: [] as unknown[] };
   // Holds need the live agent; routes that show holds use the provider summary.
   const held = new Set<string>();
@@ -194,25 +194,25 @@ export function listBeds(orgId: string) {
   };
 }
 
-export function setBedStatus(orgId: string, bedId: string, status: string, by: string) {
+export async function setBedStatus(orgId: string, bedId: string, status: string, by: string) {
   if (!["available", "occupied", "cleaning", "blocked"].includes(status)) {
     throw new Error("invalid bed status");
   }
   const store = storeFor(orgId);
-  const data = store.load();
-  const s = published(store);
+  const data = await store.load();
+  const s = await published(store);
   if (!s || !s.beds.some(b => b.id === bedId && b.active)) throw new Error("unknown bed");
   data.bedStatus[bedId] = { bedId, status: status as BedStatus["status"], updatedAt: Date.now(), updatedBy: by };
-  store.save(data);
+  await store.save(data);
   return { ok: true };
 }
 
 // Confirm every bed under a unit at once: refreshes freshness without
 // changing occupancy.
-export function confirmUnit(orgId: string, nodeId: string, by: string) {
+export async function confirmUnit(orgId: string, nodeId: string, by: string) {
   const store = storeFor(orgId);
-  const data = store.load();
-  const s = published(store);
+  const data = await store.load();
+  const s = await published(store);
   if (!s) throw new Error("no published structure");
   const beds = bedsUnder(s, nodeId);
   if (!beds.length) throw new Error("no beds in this unit");
@@ -225,7 +225,7 @@ export function confirmUnit(orgId: string, nodeId: string, by: string) {
       updatedBy: by,
     };
   }
-  store.save(data);
+  await store.save(data);
   return { ok: true, confirmed: beds.length };
 }
 
@@ -237,15 +237,15 @@ export function heldBedIdsFor(agent: AgentContext): Set<string> {
 
 // After publishing, make sure every bed has a fresh status entry so a new
 // structure doesn't start life "stale".
-export function primeBedStatus(orgId: string, by: string) {
+export async function primeBedStatus(orgId: string, by: string) {
   const store = storeFor(orgId);
-  const data = store.load();
-  const s = published(store);
+  const data = await store.load();
+  const s = await published(store);
   if (!s) return;
   for (const b of s.beds) {
     if (!data.bedStatus[b.id]) {
       data.bedStatus[b.id] = { bedId: b.id, status: "unknown", updatedAt: Date.now(), updatedBy: by };
     }
   }
-  store.save(data);
+  await store.save(data);
 }

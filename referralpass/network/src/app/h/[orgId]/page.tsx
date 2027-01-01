@@ -9,6 +9,8 @@ import { HospitalNav } from "@/components/nav";
 type Config = { name: string; status: string; services: string[]; partners: string[]; members: Record<string, { role: string; nodeId?: string }[]> };
 type Structure = { published: { version: number; nodeCount: number; bedCount: number } | null };
 
+const STRUCTURE_ROLES = ["owner", "admin", "structure_manager"];
+
 export default function Dashboard() {
   const { orgId } = useParams<{ orgId: string }>();
   const { orgs, reload } = useOrgs();
@@ -16,10 +18,14 @@ export default function Dashboard() {
   const [structure, setStructure] = useState<Structure | null>(null);
   const [error, setError] = useState("");
 
+  const me = orgs?.find(o => o.id === orgId);
+  const canStructure = !!me?.roles.some(r => STRUCTURE_ROLES.includes(r));
+  const isAdmin = !!me?.roles.some(r => r === "owner" || r === "admin");
+
   const load = useCallback(() => {
     api(`/api/orgs/${orgId}/config`).then(setConfig).catch(e => setError((e as Error).message));
-    api(`/api/orgs/${orgId}/structure`).then(setStructure).catch(() => setStructure(null));
-  }, [orgId]);
+    if (canStructure) api(`/api/orgs/${orgId}/structure`).then(setStructure).catch(() => setStructure(null));
+  }, [orgId, canStructure]);
   useEffect(load, [load]);
 
   if (!orgs) {
@@ -29,15 +35,14 @@ export default function Dashboard() {
       </main>
     );
   }
-  const me = orgs.find(o => o.id === orgId);
   if (!me) return <main>Not a member of this hospital. <Link href="/">Back</Link></main>;
 
-  const checks = [
+  const checks: [string, boolean][] = [
     ["Hospital verified", config?.status === "verified"],
-    ["Structure published", !!structure?.published],
-    ["Staff invited", Object.keys(config?.members ?? {}).length > 1],
+    ...(canStructure ? [["Structure published", !!structure?.published] as [string, boolean]] : []),
+    ...(isAdmin ? [["Staff invited", Object.keys(config?.members ?? {}).length > 1] as [string, boolean]] : []),
     ["Referral partners added", (config?.partners.length ?? 0) > 0],
-  ] as const;
+  ];
 
   return (
     <main>

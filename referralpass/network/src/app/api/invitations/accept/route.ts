@@ -8,3 +8,4 @@ export const POST = route(async (_req, _p, body) => {
   const email = user(_req);
   return acceptInvitation(text(body.token, "token"), email);
 });
+

@@ -31,7 +31,7 @@ export default function TransfersPage() {
   const { orgs, reload } = useOrgs();
   const [view, setView] = useState<View | null>(null);
   const [error, setError] = useState("");
-  const [form, setForm] = useState({ receiver: "", patientRef: "", approvedBy: "", service: "", bed: "icu", urgency: "routine", consentRef: "", report: "" });
+  const [form, setForm] = useState({ receiver: "", patientRef: "", service: "", bed: "icu", urgency: "routine", consentRef: "", report: "" });
 
   const load = useCallback(() => {
     api(`/api/orgs/${orgId}/transfers`).then(setView).catch(e => setError((e as Error).message));
@@ -96,7 +96,7 @@ export default function TransfersPage() {
         </p>
         <p>
           patient ref (SIM-…) <input required value={form.patientRef} onChange={e => setForm({ ...form, patientRef: e.target.value })} />{" "}
-          approved by <input required value={form.approvedBy} onChange={e => setForm({ ...form, approvedBy: e.target.value })} />
+          approved by you (signed in)
         </p>
         <p>
           consent ref <input value={form.consentRef} onChange={e => setForm({ ...form, consentRef: e.target.value })} />{" "}

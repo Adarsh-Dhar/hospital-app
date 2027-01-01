@@ -1,0 +1,25 @@
+# Local Postgres for the network app's registry/structure/invitation stores.
+# Schema is applied automatically on first boot from db/schema.sql.
+# Connection string: postgres://referralpass:referralpass@localhost:5436/referralpass
+# (5433 because a Postgres server already owns 5432 on this machine.)
+services:
+  db:
+    image: postgres:17
+    container_name: referralpass-db
+    environment:
+      POSTGRES_USER: referralpass
+      POSTGRES_PASSWORD: referralpass
+      POSTGRES_DB: referralpass
+    ports:
+      - "5436:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./db/schema.sql:/docker-entrypoint-initdb.d/schema.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U referralpass -d referralpass"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+volumes:
+  pgdata:

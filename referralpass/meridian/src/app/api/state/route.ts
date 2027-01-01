@@ -4,5 +4,5 @@ import { requireSession, unauthorized } from "@referralpass/protocol";
 
 export async function GET(req: Request) {
   if (!requireSession(req, auth, SESSION_ROLES)) return unauthorized();
-  return Response.json(receiverView());
+  return Response.json(await receiverView());
 }

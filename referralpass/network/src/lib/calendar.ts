@@ -88,7 +88,7 @@ export async function ensureCoordinationCalendar(org: Org): Promise<void> {
   if (!org.calendar || org.calendar.coordination) return;
   const c = await call<{ id: string }>(org, "/calendars", { summary: "ReferralPass coordination" });
   org.calendar.coordination = c.id;
-  saveOrg(org);
+  await saveOrg(org);
 }
 
 // Opaque reference and link only: no patient details ever reach Calendar.

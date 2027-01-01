@@ -2,14 +2,15 @@
 CREATE TABLE organisations (
   id text PRIMARY KEY, name text NOT NULL, legal_name text NOT NULL, registration_no text NOT NULL,
   city text NOT NULL, domain text NOT NULL,
-  status text NOT NULL CHECK (status IN ('pending_verification','verified','suspended')),
+  status text NOT NULL CHECK (status IN ('pending_verification','verified','suspended','rejected')),
   services text[] NOT NULL DEFAULT '{}', partners text[] NOT NULL DEFAULT '{}',
   created_at timestamptz NOT NULL DEFAULT now());
--- One row per role+scope: a person can hold several memberships.
+-- One row per role+scope: a person can hold several memberships. node_id is
+-- '' (not NULL) for hospital-wide memberships so it can sit in the primary key.
 CREATE TABLE members (org_id text REFERENCES organisations, email text NOT NULL, role text NOT NULL,
-  node_id text, PRIMARY KEY (org_id, email, role, node_id));
+  node_id text NOT NULL DEFAULT '', PRIMARY KEY (org_id, email, role, node_id));
 CREATE TABLE member_scopes (
-  org_id text REFERENCES organisations, email text NOT NULL, node_id text,
+  org_id text REFERENCES organisations, email text NOT NULL, node_id text NOT NULL DEFAULT '',
   PRIMARY KEY (org_id, email, node_id));
 CREATE TABLE verification_events (
   org_id text REFERENCES organisations, seq bigint, status text NOT NULL, decided_by text NOT NULL,
@@ -29,8 +30,9 @@ CREATE TABLE bed_status (
   updated_at timestamptz NOT NULL, updated_by text NOT NULL,
   PRIMARY KEY (org_id, bed_id));
 CREATE TABLE invitations (
-  token_hash text PRIMARY KEY, org_id text REFERENCES organisations, email text NOT NULL,
-  role text NOT NULL, node_id text, expires_at timestamptz NOT NULL, accepted_at timestamptz);
+  id text NOT NULL, token_hash text NOT NULL UNIQUE, org_id text REFERENCES organisations, email text NOT NULL,
+  role text NOT NULL, node_id text, expires_at timestamptz NOT NULL, accepted_at timestamptz,
+  revoked boolean NOT NULL DEFAULT false, PRIMARY KEY (org_id, id));
 CREATE TABLE capacity (org_id text REFERENCES organisations, bed text, free int CHECK (free >= 0), verified_at timestamptz, ref text, PRIMARY KEY (org_id, bed));
 -- direction 'out' = this hospital referred the patient; 'in' = received referral.
 CREATE TABLE transfers (org_id text REFERENCES organisations, id text, peer_url text NOT NULL, direction text NOT NULL DEFAULT 'in',

@@ -24,7 +24,7 @@ const cache = (g.__hospitals ??= new Map());
 // Partner manifests are fetched live so service/bed changes propagate without
 // a restart. partners[] only ever holds URLs from the verified directory.
 export async function partnerReceivers(orgId: string): Promise<ReceiverInfo[]> {
-  const org = getOrg(orgId);
+  const org = await getOrg(orgId);
   return Promise.all(
     org.partners.map(async url => {
       const m = await fetch(`${url}/.well-known/agent.json`, {
@@ -42,9 +42,14 @@ export async function partnerReceivers(orgId: string): Promise<ReceiverInfo[]> {
   );
 }
 
-export function hospital(orgId: string): Hospital {
-  const org = getOrg(orgId);
-  if (org.status !== "verified") throw new Error("hospital is not verified");
+export async function hospital(orgId: string): Promise<Hospital> {
+  const org = await getOrg(orgId);
+  // Suspended hospitals keep a live agent so staff can still view transfers;
+  // the receiver refuses state-changing messages and member({write}) blocks
+  // staff writes, which makes suspension read-only rather than invisible.
+  if (org.status !== "verified" && org.status !== "suspended") {
+    throw new Error("hospital is not verified");
+  }
   ensureWorker();
   let h = cache.get(orgId);
   if (!h) {
@@ -62,8 +67,9 @@ export function hospital(orgId: string): Hospital {
     });
     const receive = createReceiver(agent, {
       provider: bedCapacity(agent, orgId),
-      services: () => getOrg(orgId).services,
-      peers: () => getOrg(orgId).partners,
+      services: () => getOrg(orgId).then(o => o.services),
+      peers: () => getOrg(orgId).then(o => o.partners),
+      readOnly: () => getOrg(orgId).then(o => o.status === "suspended"),
     });
     const refer = createReferrer(agent, { receivers: () => partnerReceivers(orgId) });
     h = { agent, receive, refer };
@@ -74,10 +80,11 @@ export function hospital(orgId: string): Hospital {
 
 // Fresh capability data for the public manifest/directory: derived from the
 // latest published structure on every call, never cached.
-export function capabilities(orgId: string) {
-  const s = published(storeFor(orgId));
+export async function capabilities(orgId: string) {
+  const s = await published(storeFor(orgId));
+  const org = await getOrg(orgId);
   return {
-    services: s ? hospitalServices(s) : getOrg(orgId).services,
+    services: s ? hospitalServices(s) : org.services,
     bedCategories: s ? catsOf(s) : [],
   };
 }

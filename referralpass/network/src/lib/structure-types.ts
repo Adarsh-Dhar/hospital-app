@@ -45,6 +45,9 @@ export interface Structure {
   nodes: Node[];
   bedTypes: BedType[];
   beds: Bed[];
+  // Set on published snapshots only.
+  publishedBy?: string;
+  publishedAt?: number;
 }
 
 // Live bed state lives outside versions so publishing never resets it.

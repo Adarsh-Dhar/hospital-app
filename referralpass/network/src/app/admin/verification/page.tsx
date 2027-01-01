@@ -68,12 +68,13 @@ export default function Verification() {
                       <button onClick={() => decide(o.id, "reject")}>reject</button>
                     </>
                   )}
+                  {o.status === "rejected" && <button onClick={() => decide(o.id, "verify")}>reconsider</button>}
                   {o.status === "verified" && <button onClick={() => decide(o.id, "suspend")}>suspend</button>}
                   {o.status === "suspended" && <button onClick={() => decide(o.id, "reinstate")}>reinstate</button>}
                 </td>
               </tr>
             ))}
-            {list.length === 0 && <tr><td colSpan={7}>Nothing pending</td></tr>}
+            {list.length === 0 && <tr><td colSpan={7}>No hospitals registered</td></tr>}
           </tbody>
         </table>
       )}

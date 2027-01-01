@@ -26,6 +26,8 @@ export interface ReferrerTransfer extends Json {
   receiver?: string;
   direction?: "out";
   status: string;
+  // Structure node the patient is leaving from, recorded for unit scoping.
+  fromNodeId?: string;
   patientRef?: string;
   approvedBy?: string;
   service?: string;
@@ -111,6 +113,12 @@ export function createReferrer(agent: AgentContext, opts: ReferrerOptions) {
       id: t.id,
       receiver: t.receiver,
       status: t.status,
+      patientRef: t.patientRef,
+      approvedBy: t.approvedBy,
+      service: t.service,
+      bed: t.bed,
+      urgency: t.urgency,
+      fromNodeId: t.fromNodeId,
       missing: t.missing,
       reason: t.reason,
       warning: t.warning,
@@ -145,6 +153,7 @@ export function createReferrer(agent: AgentContext, opts: ReferrerOptions) {
       status: "sending",
       missing: [],
       requestedAt: Date.now(),
+      fromNodeId: p.fromNodeId ? String(p.fromNodeId) : undefined,
     } as ReferrerTransfer;
     agent.state.transfers[id] = t;
     agent.log("request.approved", { id, by: p.approvedBy });

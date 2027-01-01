@@ -43,13 +43,13 @@ export interface ReserveResult {
 }
 
 export interface CapacityProvider {
-  accepts(bed: string, service: string): boolean;
-  state(t: Transfer): CapacityState;
-  reserve(t: Transfer, choice?: string): ReserveResult;
-  arrive(t: Transfer): void;
-  summary(): unknown;
+  accepts(bed: string, service: string): Promise<boolean> | boolean;
+  state(t: Transfer): Promise<CapacityState> | CapacityState;
+  reserve(t: Transfer, choice?: string): Promise<ReserveResult> | ReserveResult;
+  arrive(t: Transfer): Promise<void> | void;
+  summary(): Promise<unknown> | unknown;
   // Advisory: units that could take this request, for staff scoping.
-  matchUnits?(t: Transfer): string[];
+  matchUnits?(t: Transfer): Promise<string[]> | string[];
 }
 
 export interface Capacity {
@@ -62,9 +62,12 @@ export interface ReceiverOptions {
   // Legacy count-based mode (Meridian). Ignored when provider is given.
   beds?: string[];
   provider?: CapacityProvider;
-  services: () => string[];
-  peers: () => string[];
+  services: () => string[] | Promise<string[]>;
+  peers: () => string[] | Promise<string[]>;
   validMs?: number;
+  // Suspended hospitals stay readable: peers may poll transfer.status but
+  // every state-changing message is refused.
+  readOnly?: () => boolean | Promise<boolean>;
 }
 
 export function createReceiver(agent: AgentContext, opts: ReceiverOptions) {
@@ -102,15 +105,15 @@ export function createReceiver(agent: AgentContext, opts: ReceiverOptions) {
 
   // Count-based provider, the Meridian behaviour, used when no provider is given.
   const countProvider: CapacityProvider = {
-    accepts: (bed, service) => beds.includes(bed) && services().includes(service),
-    state: t => legacyCapacity(String(t.bed)),
-    reserve: t => ({ ref: capacityState(String(t.bed)).ref ?? "" }),
-    arrive: t => {
+    accepts: async (bed, service) => beds.includes(bed) && (await services()).includes(service),
+    state: async t => legacyCapacity(String(t.bed)),
+    reserve: async t => ({ ref: capacityState(String(t.bed)).ref ?? "" }),
+    arrive: async t => {
       const c = capacityState(String(t.bed));
       c.free = Math.max(0, Number(c.free ?? 0) - 1);
       agent.save();
     },
-    summary: () => {
+    summary: async () => {
       const cap = agent.state.capacity as Record<string, { free?: number }>;
       return Object.fromEntries(
         beds.map(b => [b, { state: legacyCapacity(b), free: cap[b]?.free, held: holds(b) }]),
@@ -119,7 +122,7 @@ export function createReceiver(agent: AgentContext, opts: ReceiverOptions) {
   };
 
   const provider = opts.provider ?? countProvider;
-  const capState = (t: Transfer, not?: string): CapacityState =>
+  const capState = async (t: Transfer, not?: string): Promise<CapacityState> =>
     opts.provider ? provider.state(t) : legacyCapacity(String(t.bed), not);
 
   const missing = (t: Transfer) => ["consentRef", "report"].filter(k => !String(t[k] ?? "").trim());
@@ -134,10 +137,10 @@ export function createReceiver(agent: AgentContext, opts: ReceiverOptions) {
     if (!v) throw new Error(msg);
   }
 
-  function set(t: Transfer, status: string, detail: Json = {}): Transfer {
+  async function set(t: Transfer, status: string, detail: Json = {}): Promise<Transfer> {
     t.status = status;
     agent.log(`transfer.${status}`, { id: t.id, ...detail });
-    if (status === "awaiting_clinician") agent.log("capacity.checked", { id: t.id, bed: t.bed, result: capState(t) });
+    if (status === "awaiting_clinician") agent.log("capacity.checked", { id: t.id, bed: t.bed, result: await capState(t) });
     agent.save();
     return view(t);
   }
@@ -147,13 +150,17 @@ export function createReceiver(agent: AgentContext, opts: ReceiverOptions) {
   // apply the message and answer with a signed transfer.state reply.
 
   async function handleA2A(msg: SignedMessage): Promise<SignedMessage> {
-    await agent.verify(msg, peers());
+    await agent.verify(msg, await peers());
     for (const n in agent.state.seen) {
       if (Date.now() - Number(agent.state.seen[n]) > 120e3) delete agent.state.seen[n];
     }
     need(!agent.state.seen[msg.nonce], "replayed message");
     agent.state.seen[msg.nonce] = Date.now();
     agent.save();
+
+    if ((await opts.readOnly?.()) && msg.type !== "transfer.status") {
+      throw new Error("hospital is suspended");
+    }
 
     const b = msg.body as Json;
     let t = agent.state.transfers[b.id as string] as Transfer | undefined;
@@ -179,29 +186,29 @@ export function createReceiver(agent: AgentContext, opts: ReceiverOptions) {
           report: b.report,
           status: "",
           receivedAt: Date.now(),
-          units: provider.matchUnits?.({ id: String(b.id), service: String(b.service), bed: String(b.bed), status: "" } as Transfer),
+          units: await provider.matchUnits?.({ id: String(b.id), service: String(b.service), bed: String(b.bed), status: "" } as Transfer),
         } as unknown as Transfer;
         t.unit = (t.units as string[] | undefined)?.[0];
         agent.state.transfers[t.id] = t;
-        if (!services().includes(String(t.service))) {
+        if (!(await services()).includes(String(t.service))) {
           t.reason = "service not offered";
-          set(t, "rejected");
-        } else if (!provider.accepts(String(b.bed), String(b.service))) {
+          await set(t, "rejected");
+        } else if (!(await provider.accepts(String(b.bed), String(b.service)))) {
           t.reason = "no unit offers this service with that bed type";
-          set(t, "rejected");
+          await set(t, "rejected");
         } else {
-          set(t, missing(t).length ? "needs_info" : "awaiting_clinician");
+          await set(t, missing(t).length ? "needs_info" : "awaiting_clinician");
         }
       }
     } else if (msg.type === "transfer.info") {
       need(getTransfer(String(b.id)).status === "needs_info", "no information was requested");
       Object.assign(t!, { consentRef: b.consentRef, report: b.report });
-      set(t!, missing(t!).length ? "needs_info" : "awaiting_clinician");
+      await set(t!, missing(t!).length ? "needs_info" : "awaiting_clinician");
     } else if (msg.type === "transfer.depart") {
       need(view(getTransfer(String(b.id))).status === "accepted", "no active acceptance");
       t!.eta = Number(b.etaMinutes);
       t!.etaAt = Date.now() + Number(t!.eta) * 60e3;
-      set(t!, "en_route", { eta: t!.eta });
+      await set(t!, "en_route", { eta: t!.eta });
     } else if (msg.type === "transfer.eta") {
       need(getTransfer(String(b.id)).status === "en_route", "not in transit");
       t!.etaAt = Date.now() + Number(b.etaMinutes) * 60e3;
@@ -234,11 +241,11 @@ export function createReceiver(agent: AgentContext, opts: ReceiverOptions) {
 
   // Everything the staff UI polls: incoming transfers with derived status,
   // capacity summary and the tail of the audit chain.
-  function receiverView() {
+  async function receiverView() {
     const state = agent.state;
     return {
       transfers: transfers().map(view),
-      capacity: provider.summary(),
+      capacity: await provider.summary(),
       audit: state.audit.slice(-200),
       auditIntact: agent.intact(),
     };
@@ -258,14 +265,14 @@ export function createReceiver(agent: AgentContext, opts: ReceiverOptions) {
     return { ok: true };
   }
 
-  function decide(
+  async function decide(
     id: string,
     action: string,
     clinician: string,
     reason: string,
     specialistConfirmed: boolean,
     bedChoice?: string,
-  ): Transfer {
+  ): Promise<Transfer> {
     const t = getTransfer(id);
     const s = String(view(t).status);
     need(clinician?.trim(), "clinician name required");
@@ -274,8 +281,8 @@ export function createReceiver(agent: AgentContext, opts: ReceiverOptions) {
       need(["awaiting_clinician", "expired", "revoked", "accepted", "en_route"].includes(s), `cannot accept from ${s}`);
       need(!missing(t).length, "information missing");
       need(specialistConfirmed, "specialist not confirmed");
-      need(capState(t) === "verified", `capacity is ${capState(t)}`);
-      const res = provider.reserve(t, bedChoice);
+      need((await capState(t)) === "verified", `capacity is ${await capState(t)}`);
+      const res = await provider.reserve(t, bedChoice);
       t.destination = res.destination;
       t.receipt = {
         requestId: id,
@@ -314,9 +321,9 @@ export function createReceiver(agent: AgentContext, opts: ReceiverOptions) {
       if (!active && opts.provider) {
         // Acceptance lapsed: the clinician must choose a bed that is free now.
         need(bedChoice, "acceptance no longer active: choose a free bed");
-        t.destination = provider.reserve(t, bedChoice).destination;
+        t.destination = (await provider.reserve(t, bedChoice)).destination;
       }
-      if (active || opts.provider) provider.arrive(t);
+      if (active || opts.provider) await provider.arrive(t);
       return set(t, "arrived", { clinician, acceptanceActive: active });
     }
     need(action === "handover" && s === "arrived", "record arrival first");

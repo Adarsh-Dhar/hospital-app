@@ -11,11 +11,13 @@ export function ensureWorker() {
   g.__rpWorker = true;
   const ms = Number(process.env.POLL_MS || 5000);
   setInterval(() => {
-    for (const org of Object.values(orgs())) {
-      if (org.status !== "verified") continue;
-      hospital(org.id)
-        .refer.retryPending()
-        .catch((e: unknown) => console.log(`[worker] ${org.id} retry failed:`, (e as Error).message));
-    }
+    void (async () => {
+      for (const org of Object.values(await orgs())) {
+        if (org.status !== "verified") continue;
+        (await hospital(org.id))
+          .refer.retryPending()
+          .catch((e: unknown) => console.log(`[worker] ${org.id} retry failed:`, (e as Error).message));
+      }
+    })();
   }, ms).unref();
 }

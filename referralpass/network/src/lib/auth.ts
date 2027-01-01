@@ -35,15 +35,18 @@ export interface MemberContext {
 
 // nodeId scopes the check: the caller must hold one of `roles` either
 // hospital-wide or on a node that is `nodeId` or one of its ancestors.
-export function member(
+export async function member(
   req: Request,
   orgId: string,
   roles?: Role[],
   opts: { nodeId?: string; write?: boolean; wide?: boolean; live?: boolean } = {},
-): MemberContext {
+): Promise<MemberContext> {
   const email = user(req);
-  const org = getOrg(orgId);
-  if (opts.write && org.status === "suspended") throw new Denied("hospital is suspended");
+  const org = await getOrg(orgId);
+  // Suspended and rejected hospitals are read-only for staff writes.
+  if (opts.write && (org.status === "suspended" || org.status === "rejected")) {
+    throw new Denied(`hospital is ${org.status.replace("_", " ")}`);
+  }
   const memberships = Object.hasOwn(org.members, email) ? org.members[email] : [];
   const allowed = memberships.filter(m => !roles || roles.includes(m.role));
   if (!allowed.length) throw new Denied("not permitted");
@@ -51,7 +54,7 @@ export function member(
   if (opts.nodeId) {
     // Scope is checked against the draft when one exists (edits land there),
     // otherwise the latest published version.
-    const data = storeFor(orgId).load();
+    const data = await storeFor(orgId).load();
     const s = (opts.live ? null : data.draft) ?? Object.values(data.versions).at(-1) ?? null;
     const inScope = allowed.some(m => !m.nodeId || (s ? covers(s, m.nodeId, opts.nodeId!) : false));
     if (!inScope) throw new Denied("outside your unit");
