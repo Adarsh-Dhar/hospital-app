@@ -1,10 +1,13 @@
 // Receiving-hospital workflow, moved out of meridian/src/lib/core.ts so every
-// onboarded hospital runs the same rules with its own services, beds and peers.
+// onboarded hospital runs the same rules. Capacity comes from a provider:
+// the default counts per bed type (Meridian), the network app supplies
+// bed-level capacity from each hospital's published structure.
 import type { AgentContext, Json, SignedMessage } from "./index";
 
 export interface Transfer extends Json {
   id: string;
   from?: string;
+  direction?: "in" | "out";
   patientRef?: string;
   approvedBy?: string;
   service?: string;
@@ -17,9 +20,36 @@ export interface Transfer extends Json {
   warning?: string;
   missing?: string[];
   receipt?: Json;
+  destination?: Destination;
+  unit?: string;
   eta?: number;
   etaAt?: number;
   receivedAt?: number;
+}
+
+export interface Destination {
+  version: number;
+  path: string[];
+  nodeId: string;
+  bedId: string;
+  bedCode: string;
+}
+
+export type CapacityState = "verified" | "stale" | "unknown" | "unavailable";
+
+export interface ReserveResult {
+  ref: string;
+  destination?: Destination;
+}
+
+export interface CapacityProvider {
+  accepts(bed: string, service: string): boolean;
+  state(t: Transfer): CapacityState;
+  reserve(t: Transfer, choice?: string): ReserveResult;
+  arrive(t: Transfer): void;
+  summary(): unknown;
+  // Advisory: best unit that could take this request, for staff scoping.
+  matchUnit?(t: Transfer): string | null;
 }
 
 export interface Capacity {
@@ -29,14 +59,18 @@ export interface Capacity {
 }
 
 export interface ReceiverOptions {
-  beds: string[];
+  // Legacy count-based mode (Meridian). Ignored when provider is given.
+  beds?: string[];
+  provider?: CapacityProvider;
   services: () => string[];
   peers: () => string[];
   validMs?: number;
 }
 
 export function createReceiver(agent: AgentContext, opts: ReceiverOptions) {
-  const { beds, services, peers } = opts;
+  const beds = opts.beds ?? [];
+  const services = opts.services;
+  const peers = opts.peers;
   const STALE = 15 * 60e3;
   const VALID = opts.validMs ?? 30 * 60e3;
   const capacityState = (bed: string): Capacity => (agent.state.capacity as Record<string, Capacity>)[bed] ?? {};
@@ -50,12 +84,15 @@ export function createReceiver(agent: AgentContext, opts: ReceiverOptions) {
     status: t.status === "accepted" && Date.now() > Number((t.receipt as Json | undefined)?.validUntil) ? "expired" : t.status,
   });
 
-  const transfers = () => Object.values(agent.state.transfers) as Transfer[];
+  // Only incoming transfers belong to the receiving workflow; outgoing ones
+  // (created when this hospital refers elsewhere) are handled by the referrer.
+  const transfers = () =>
+    (Object.values(agent.state.transfers) as Transfer[]).filter(t => t.direction !== "out");
 
   const holds = (bed: string, not?: string) =>
     transfers().filter(t => t.id !== not && t.bed === bed && ["accepted", "en_route"].includes(String(view(t).status))).length;
 
-  function capacity(bed: string, not?: string): string {
+  function legacyCapacity(bed: string, not?: string): CapacityState {
     const c = capacityState(bed);
     if (!c.free && c.free !== 0) return "unknown";
     if (!c.at) return "unknown";
@@ -63,11 +100,33 @@ export function createReceiver(agent: AgentContext, opts: ReceiverOptions) {
     return Number(c.free) - holds(bed, not) > 0 ? "verified" : "unavailable";
   }
 
+  // Count-based provider, the Meridian behaviour, used when no provider is given.
+  const countProvider: CapacityProvider = {
+    accepts: (bed, service) => beds.includes(bed) && services().includes(service),
+    state: t => legacyCapacity(String(t.bed)),
+    reserve: t => ({ ref: capacityState(String(t.bed)).ref ?? "" }),
+    arrive: t => {
+      const c = capacityState(String(t.bed));
+      c.free = Math.max(0, Number(c.free ?? 0) - 1);
+      agent.save();
+    },
+    summary: () => {
+      const cap = agent.state.capacity as Record<string, { free?: number }>;
+      return Object.fromEntries(
+        beds.map(b => [b, { state: legacyCapacity(b), free: cap[b]?.free, held: holds(b) }]),
+      );
+    },
+  };
+
+  const provider = opts.provider ?? countProvider;
+  const capState = (t: Transfer, not?: string): CapacityState =>
+    opts.provider ? provider.state(t) : legacyCapacity(String(t.bed), not);
+
   const missing = (t: Transfer) => ["consentRef", "report"].filter(k => !String(t[k] ?? "").trim());
 
   function getTransfer(id: string): Transfer {
     const t = agent.state.transfers[id] as Transfer | undefined;
-    if (!t) throw new Error("unknown transfer");
+    if (!t || t.direction === "out") throw new Error("unknown transfer");
     return t;
   }
 
@@ -78,7 +137,7 @@ export function createReceiver(agent: AgentContext, opts: ReceiverOptions) {
   function set(t: Transfer, status: string, detail: Json = {}): Transfer {
     t.status = status;
     agent.log(`transfer.${status}`, { id: t.id, ...detail });
-    if (status === "awaiting_clinician") agent.log("capacity.checked", { id: t.id, bed: t.bed, result: capacity(String(t.bed)) });
+    if (status === "awaiting_clinician") agent.log("capacity.checked", { id: t.id, bed: t.bed, result: capState(t) });
     agent.save();
     return view(t);
   }
@@ -100,17 +159,18 @@ export function createReceiver(agent: AgentContext, opts: ReceiverOptions) {
     let t = agent.state.transfers[b.id as string] as Transfer | undefined;
 
     // A peer may only read or change the transfers it created.
-    need(!t || t.from === msg.from, "transfer belongs to another hospital");
+    need(!t || (t.direction !== "out" && t.from === msg.from), "transfer belongs to another hospital");
 
     if (msg.type === "transfer.request") {
       if (t) {
-        need(t.patientRef === b.patientRef && t.service === b.service, "id reused for another request");
+        need(t.direction !== "out" && t.patientRef === b.patientRef && t.service === b.service, "id reused for another request");
       } else {
         need(b.patientRef && b.approvedBy, "referrer approval missing");
-        need(String(b.bed) in (agent.state.capacity as object), "unknown bed type");
+        need(provider.accepts(String(b.bed), String(b.service)), "no matching bed or service");
         t = {
           id: String(b.id),
           from: msg.from,
+          direction: "in",
           patientRef: b.patientRef,
           approvedBy: b.approvedBy,
           service: b.service,
@@ -120,6 +180,7 @@ export function createReceiver(agent: AgentContext, opts: ReceiverOptions) {
           report: b.report,
           status: "",
           receivedAt: Date.now(),
+          unit: provider.matchUnit?.({ id: String(b.id), service: String(b.service), bed: String(b.bed), status: "" } as Transfer) ?? undefined,
         } as Transfer;
         agent.state.transfers[t.id] = t;
         if (!services().includes(String(t.service))) {
@@ -162,21 +223,19 @@ export function createReceiver(agent: AgentContext, opts: ReceiverOptions) {
         reason: v.reason,
         receipt: v.receipt,
         warning: v.warning,
+        unit: v.destination ? (v.destination.path ?? []).join(" / ") : v.unit,
       },
       msg.nonce,
     );
   }
 
-  // Everything the staff UI polls: transfers with derived status, live capacity,
-  // and the tail of the audit chain.
+  // Everything the staff UI polls: incoming transfers with derived status,
+  // capacity summary and the tail of the audit chain.
   function receiverView() {
     const state = agent.state;
-    const cap = state.capacity as Record<string, { free?: number }>;
     return {
       transfers: transfers().map(view),
-      capacity: Object.fromEntries(
-        beds.map(b => [b, { state: capacity(b), free: cap[b]?.free, held: holds(b) }]),
-      ),
+      capacity: provider.summary(),
       audit: state.audit.slice(-200),
       auditIntact: agent.intact(),
     };
@@ -202,6 +261,7 @@ export function createReceiver(agent: AgentContext, opts: ReceiverOptions) {
     clinician: string,
     reason: string,
     specialistConfirmed: boolean,
+    bedChoice?: string,
   ): Transfer {
     const t = getTransfer(id);
     const s = String(view(t).status);
@@ -211,16 +271,19 @@ export function createReceiver(agent: AgentContext, opts: ReceiverOptions) {
       need(["awaiting_clinician", "expired", "revoked", "accepted", "en_route"].includes(s), `cannot accept from ${s}`);
       need(!missing(t).length, "information missing");
       need(specialistConfirmed, "specialist not confirmed");
-      need(capacity(String(t.bed), id) === "verified", `capacity is ${capacity(String(t.bed), id)}`);
+      need(capState(t) === "verified", `capacity is ${capState(t)}`);
+      const res = provider.reserve(t, bedChoice);
+      t.destination = res.destination;
       t.receipt = {
         requestId: id,
         service: t.service,
         bed: t.bed,
-        capacityRef: (agent.state.capacity as Record<string, { ref?: string }>)[String(t.bed)]?.ref,
+        capacityRef: res.ref,
         authorisedBy: clinician,
         acceptedAt: Date.now(),
         validUntil: Date.now() + VALID,
-        reservation: "demo ledger hold",
+        reservation: res.destination ? `bed ${res.destination.bedCode}` : "demo ledger hold",
+        unit: res.destination ? res.destination.path.join(" / ") : undefined,
       };
       return set(t, s === "en_route" ? "en_route" : "accepted", { clinician });
     }
@@ -245,16 +308,12 @@ export function createReceiver(agent: AgentContext, opts: ReceiverOptions) {
     if (action === "arrive") {
       need(t.receipt && !["arrived", "handed_over"].includes(s), "cannot record arrival");
       const active = ["accepted", "en_route"].includes(s);
-      if (active) {
-        const c = capacityState(String(t.bed));
-        c.free = Math.max(0, Number(c.free ?? 0) - 1);
-        agent.save();
-      }
+      if (active) provider.arrive(t);
       return set(t, "arrived", { clinician, acceptanceActive: active });
     }
     need(action === "handover" && s === "arrived", "record arrival first");
     return set(t, "handed_over", { clinician });
   }
 
-  return { capacity, getTransfer, handleA2A, receiverView, setCapacity, decide };
+  return { capacity: legacyCapacity, getTransfer, handleA2A, receiverView, setCapacity, decide, provider };
 }

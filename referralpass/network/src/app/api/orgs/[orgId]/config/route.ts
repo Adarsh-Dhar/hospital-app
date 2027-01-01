@@ -1,20 +1,20 @@
 import { member } from "@/lib/auth";
 import { list, route } from "@/lib/http";
-import { BASE, orgs, orgUrl, ROLES, saveOrg, type Role } from "@/lib/store";
+import { BASE, orgs, orgUrl, ROLES, saveOrg, type Membership, type Role } from "@/lib/store";
 
 export const GET = route<{ orgId: string }>((req, { orgId }) => {
   const { org } = member(req, orgId);
   return {
     name: org.name, status: org.status, services: org.services, partners: org.partners,
-    members: org.members, agentUrl: orgUrl(org.id),
+    members: org.members, agentUrl: orgUrl(org.id), createdAt: org.createdAt,
     calendar: org.calendar && { availability: org.calendar.availability, coordination: org.calendar.coordination },
   };
 });
 
-// Stages 4, 5 and 7: services, partners and staff.
+// Partners, role changes and removals. Services come from the published
+// structure; new staff join through invitations, not direct adds.
 export const POST = route<{ orgId: string }>((req, { orgId }, body) => {
-  const { org } = member(req, orgId, ["owner", "admin"]);
-  if (body.services) org.services = list(body.services).map(s => s.toLowerCase());
+  const { email: actor, org } = member(req, orgId, ["owner", "admin"], { write: true });
   if (body.partners) {
     // Only known agents may be partners, so nobody can point the server at an arbitrary URL.
     const known = new Set([
@@ -27,16 +27,22 @@ export const POST = route<{ orgId: string }>((req, { orgId }, body) => {
     org.partners = partners;
   }
   if (body.member) {
-    const { email, roles } = body.member as { email?: string; roles?: string[] };
+    const { email, roles, nodeId } = body.member as { email?: string; roles?: string[]; nodeId?: string };
     const who = String(email ?? "").trim().toLowerCase();
-    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(who)) throw new Error("valid email required");
-    const next = list(roles).filter((r): r is Role => (ROLES as readonly string[]).includes(r));
-    if (next.includes("owner") || org.members[who]?.includes("owner")) {
-      if (!org.members[member(req, orgId).email].includes("owner")) throw new Error("only an owner can change owners");
+    if (!Object.hasOwn(org.members, who)) throw new Error("use an invitation to add staff");
+    const next: Membership[] = list(roles)
+      .filter((r): r is Role => (ROLES as readonly string[]).includes(r))
+      .map(role => ({ role, nodeId: nodeId || undefined }));
+    const wasOwner = org.members[who].some(m => m.role === "owner");
+    const isOwner = next.some(m => m.role === "owner");
+    if ((wasOwner || isOwner) && !org.members[actor].some(m => m.role === "owner")) {
+      throw new Error("only an owner can change owners");
     }
     if (next.length) org.members[who] = next;
     else delete org.members[who];
-    if (!Object.values(org.members).some(r => r.includes("owner"))) throw new Error("an owner is required");
+    if (!Object.values(org.members).some(ms => ms.some(m => m.role === "owner"))) {
+      throw new Error("an owner is required");
+    }
   }
   saveOrg(org);
   return { ok: true };

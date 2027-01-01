@@ -12,5 +12,5 @@ export const GET = route(async req => {
   if (!t.refresh_token) throw new Error("Google returned no refresh token");
   org.calendar = { refreshToken: seal(t.refresh_token), availability: [] };
   saveOrg(org);
-  return Response.redirect(`${BASE}/?org=${org.id}`);
+  return Response.redirect(`${BASE}/h/${org.id}`);
 });

@@ -1,0 +1,19 @@
+import { member } from "@/lib/auth";
+import { route, text } from "@/lib/http";
+import { addBedType } from "@/lib/structure";
+import { storeFor } from "@/lib/structure-store";
+
+const EDITORS = ["owner", "admin", "structure_manager"] as const;
+
+export const POST = route<{ orgId: string }>((req, { orgId }, body) => {
+  member(req, orgId, [...EDITORS], { write: true });
+  const store = storeFor(orgId);
+  const data = store.load();
+  const bedType = addBedType(data, {
+    label: text(body.label, "label"),
+    category: String(body.category ?? ""),
+    revision: Number.isInteger(body.revision) ? Number(body.revision) : undefined,
+  });
+  store.save(data);
+  return { ok: true, bedType };
+});

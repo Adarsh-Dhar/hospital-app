@@ -7,10 +7,16 @@ export const GET = route(req => {
   const email = user(req);
   return Object.values(orgs())
     .filter(o => Object.hasOwn(o.members, email))
-    .map(o => ({ id: o.id, name: o.name, status: o.status, roles: o.members[email] }));
+    .map(o => ({
+      id: o.id,
+      name: o.name,
+      status: o.status,
+      roles: (o.members[email] ?? []).map(m => m.role),
+      scopes: (o.members[email] ?? []).map(m => m.nodeId).filter(Boolean),
+    }));
 });
 
-// Stage 2: register. The creator owns it; nothing is published until verified.
+// Register a hospital. The creator owns it; nothing is published until verified.
 export const POST = route((req, _p, body) => {
   const email = user(req);
   const org: Org = {
@@ -23,7 +29,8 @@ export const POST = route((req, _p, body) => {
     status: "pending_verification",
     services: [],
     partners: [],
-    members: { [email]: ["owner", "admin"] },
+    members: { [email]: [{ role: "owner" }, { role: "admin" }] },
+    createdAt: Date.now(),
   };
   saveOrg(org);
   return { id: org.id, status: org.status };

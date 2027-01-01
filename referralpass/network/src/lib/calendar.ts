@@ -97,7 +97,7 @@ export async function coordinationEvent(org: Org, transferId: string): Promise<v
   const start = new Date();
   await call(org, `/calendars/${encodeURIComponent(org.calendar.coordination)}/events`, {
     summary: `Transfer ${transferId}`,
-    description: `${BASE}/?org=${org.id}`,
+    description: `${BASE}/h/${org.id}/transfers`,
     start: { dateTime: start.toISOString() },
     end: { dateTime: new Date(start.getTime() + 30 * 60e3).toISOString() },
   });

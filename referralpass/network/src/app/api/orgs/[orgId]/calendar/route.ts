@@ -18,7 +18,7 @@ export const GET = route<P>(async (req, { orgId }) => {
 });
 
 export const POST = route<P>(async (req, { orgId }, body) => {
-  const { org } = member(req, orgId, [...ADMIN]);
+  const { org } = member(req, orgId, [...ADMIN], { write: true });
   if (!org.calendar) throw new Error("calendar is not connected");
   org.calendar.availability = list(body.availability);
   saveOrg(org);

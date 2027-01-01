@@ -1,9 +1,12 @@
-// Google sign-in (Identity Platform) proves who someone is. Membership and roles
-// are read from the registry on every request, so removal takes effect at once.
+// Google sign-in (Identity Platform) proves who someone is. Memberships and
+// roles are read from the registry on every request, so removal takes effect
+// at once. Suspended hospitals are read-only.
 import { createAuth, sessionFromRequest } from "@referralpass/protocol";
 import { getApps, initializeApp } from "firebase-admin/app";
 import { getAuth } from "firebase-admin/auth";
-import { getOrg, type Org, type Role } from "./store";
+import { covers } from "./structure";
+import { storeFor } from "./structure-store";
+import { getOrg, type Membership, type Org, type Role } from "./store";
 
 export const auth = createAuth({ secretEnv: "NETWORK_SESSION_SECRET", cookieName: "rp_network_session" });
 
@@ -24,12 +27,42 @@ export function user(req: Request): string {
   return s.username;
 }
 
-export function member(req: Request, orgId: string, roles?: Role[]): { email: string; org: Org } {
+export interface MemberContext {
+  email: string;
+  org: Org;
+  memberships: Membership[];
+}
+
+// nodeId scopes the check: the caller must hold one of `roles` either
+// hospital-wide or on a node that is `nodeId` or one of its ancestors.
+export function member(
+  req: Request,
+  orgId: string,
+  roles?: Role[],
+  opts: { nodeId?: string; write?: boolean } = {},
+): MemberContext {
   const email = user(req);
   const org = getOrg(orgId);
-  const mine = Object.hasOwn(org.members, email) ? org.members[email] : [];
-  if (!mine.length || (roles && !roles.some(r => mine.includes(r)))) throw new Denied("not permitted");
-  return { email, org };
+  if (opts.write && org.status === "suspended") throw new Denied("hospital is suspended");
+  const memberships = Object.hasOwn(org.members, email) ? org.members[email] : [];
+  const allowed = memberships.filter(m => !roles || roles.includes(m.role));
+  if (!allowed.length) throw new Denied("not permitted");
+  if (opts.nodeId) {
+    // Scope is checked against the draft when one exists (edits land there),
+    // otherwise the latest published version.
+    const data = storeFor(orgId).load();
+    const s = data.draft ?? Object.values(data.versions).at(-1) ?? null;
+    const inScope = allowed.some(m => !m.nodeId || (s ? covers(s, m.nodeId, opts.nodeId!) : false));
+    if (!inScope) throw new Denied("outside your unit");
+  }
+  return { email, org, memberships };
+}
+
+// True when any of the caller's memberships covers the given node.
+export function inScope(memberships: Membership[], nodeId: string | undefined, s: import("./structure-types").Structure | null): boolean {
+  if (!nodeId) return true;
+  if (!s) return memberships.some(m => !m.nodeId);
+  return memberships.some(m => !m.nodeId || covers(s, m.nodeId, nodeId));
 }
 
 export const isPlatformAdmin = (email: string) =>

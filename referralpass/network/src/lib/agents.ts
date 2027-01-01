@@ -1,35 +1,83 @@
 // One agent per hospital, generated from its registry record: own key, own
-// state, own services and own partner allow-list.
+// state, own published structure and own partner allow-list. Each hospital
+// both receives referrals (bed-level capacity from its structure) and sends
+// them (the shared referrer workflow).
 import path from "node:path";
 import { createAgent, type AgentContext } from "@referralpass/protocol";
 import { createReceiver } from "@referralpass/protocol/receiver";
-import { BEDS, DATA, getOrg, orgUrl } from "./store";
+import { createReferrer, type ReceiverInfo } from "@referralpass/protocol/referrer";
+import { bedCapacity } from "./beds";
+import { bedCategories as catsOf, hospitalServices } from "./structure";
+import { storeFor, published } from "./structure-store";
+import { DATA, getOrg, orgUrl } from "./store";
+import { ensureWorker } from "./worker";
 
-type Hospital = { agent: AgentContext } & ReturnType<typeof createReceiver>;
+type Hospital = {
+  agent: AgentContext;
+  receive: ReturnType<typeof createReceiver>;
+  refer: ReturnType<typeof createReferrer>;
+};
 
 const g = globalThis as { __hospitals?: Map<string, Hospital> };
 const cache = (g.__hospitals ??= new Map());
 
+// Partner manifests are fetched live so service/bed changes propagate without
+// a restart. partners[] only ever holds URLs from the verified directory.
+export async function partnerReceivers(orgId: string): Promise<ReceiverInfo[]> {
+  const org = getOrg(orgId);
+  return Promise.all(
+    org.partners.map(async url => {
+      const m = await fetch(`${url}/.well-known/agent.json`, {
+        signal: AbortSignal.timeout(5000),
+      })
+        .then(r => (r.ok ? r.json() : null))
+        .catch(() => null);
+      return {
+        name: String(m?.name ?? url),
+        url,
+        services: Array.isArray(m?.services) ? m.services.map(String) : [],
+        bedCategories: Array.isArray(m?.bedCategories) ? m.bedCategories.map(String) : [],
+      } as ReceiverInfo;
+    }),
+  );
+}
+
 export function hospital(orgId: string): Hospital {
   const org = getOrg(orgId);
   if (org.status !== "verified") throw new Error("hospital is not verified");
+  ensureWorker();
   let h = cache.get(orgId);
   if (!h) {
     const agent = createAgent({
       dir: process.cwd(),
       name: org.name,
       port: 4003,
-      env: { ...process.env, PUBLIC_URL: orgUrl(org.id), DATA_DIR: path.join(DATA, "orgs", org.id), PRIVATE_KEY_PEM: "" },
-      init: { capacity: Object.fromEntries(BEDS.map(b => [b, {}])) },
-      manifest: { role: "receiver", protocol: "referralpass/0.1" },
+      env: {
+        ...process.env,
+        PUBLIC_URL: orgUrl(org.id),
+        DATA_DIR: path.join(DATA, "orgs", org.id),
+        PRIVATE_KEY_PEM: "",
+      },
+      manifest: { role: "referrer+receiver", protocol: "referralpass/0.1" },
     });
-    const receiver = createReceiver(agent, {
-      beds: BEDS,
+    const receive = createReceiver(agent, {
+      provider: bedCapacity(agent, orgId),
       services: () => getOrg(orgId).services,
       peers: () => getOrg(orgId).partners,
     });
-    h = { agent, ...receiver };
+    const refer = createReferrer(agent, { receivers: () => partnerReceivers(orgId) });
+    h = { agent, receive, refer };
     cache.set(orgId, h);
   }
   return h;
+}
+
+// Fresh capability data for the public manifest/directory: derived from the
+// latest published structure on every call, never cached.
+export function capabilities(orgId: string) {
+  const s = published(storeFor(orgId));
+  return {
+    services: s ? hospitalServices(s) : getOrg(orgId).services,
+    bedCategories: s ? catsOf(s) : [],
+  };
 }

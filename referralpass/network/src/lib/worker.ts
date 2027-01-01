@@ -1,0 +1,21 @@
+// Retry worker: polls every verified hospital's outgoing referrals so pending
+// requests and status updates are pushed even while staff are not looking.
+// Started lazily by hospital(); the global guard survives Next.js hot reloads.
+import { hospital } from "./agents";
+import { orgs } from "./store";
+
+const g = globalThis as { __rpWorker?: boolean };
+
+export function ensureWorker() {
+  if (g.__rpWorker) return;
+  g.__rpWorker = true;
+  const ms = Number(process.env.POLL_MS || 5000);
+  setInterval(() => {
+    for (const org of Object.values(orgs())) {
+      if (org.status !== "verified") continue;
+      hospital(org.id)
+        .refer.retryPending()
+        .catch((e: unknown) => console.log(`[worker] ${org.id} retry failed:`, (e as Error).message));
+    }
+  }, ms).unref();
+}

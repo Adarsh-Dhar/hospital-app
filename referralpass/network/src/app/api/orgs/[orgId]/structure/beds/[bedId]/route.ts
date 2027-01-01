@@ -1,0 +1,40 @@
+import { member } from "@/lib/auth";
+import { route } from "@/lib/http";
+import { updateBed } from "@/lib/structure";
+import { storeFor } from "@/lib/structure-store";
+
+const EDITORS = ["owner", "admin", "structure_manager"] as const;
+type P = { orgId: string; bedId: string };
+
+export const PATCH = route<P>((req, { orgId, bedId }, body) => {
+  // Scope against the bed's current unit when moving is not requested.
+  const store0 = storeFor(orgId);
+  const draft0 = store0.load().draft;
+  const current = draft0?.beds.find(b => b.id === bedId);
+  member(req, orgId, [...EDITORS], {
+    write: true,
+    nodeId: body.nodeId ? String(body.nodeId) : current?.nodeId,
+  });
+  const store = storeFor(orgId);
+  const data = store.load();
+  const bed = updateBed(data, bedId, {
+    nodeId: body.nodeId !== undefined ? String(body.nodeId) : undefined,
+    bedTypeId: body.bedTypeId !== undefined ? String(body.bedTypeId) : undefined,
+    code: body.code !== undefined ? String(body.code) : undefined,
+    active: body.active !== undefined ? body.active === true : undefined,
+    revision: Number.isInteger(body.revision) ? Number(body.revision) : undefined,
+  });
+  store.save(data);
+  return { ok: true, bed };
+});
+
+export const DELETE = route<P>((req, { orgId, bedId }, body) => {
+  const draft = storeFor(orgId).load().draft;
+  const current = draft?.beds.find(b => b.id === bedId);
+  member(req, orgId, [...EDITORS], { write: true, nodeId: current?.nodeId });
+  const store = storeFor(orgId);
+  const data = store.load();
+  updateBed(data, bedId, { active: false, revision: Number.isInteger(body.revision) ? Number(body.revision) : undefined });
+  store.save(data);
+  return { ok: true };
+});

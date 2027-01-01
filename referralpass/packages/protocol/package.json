@@ -5,7 +5,9 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
-    "./receiver": "./src/receiver.ts"
+    "./receiver": "./src/receiver.ts",
+    "./referrer": "./src/referrer.ts",
+    "./vocab": "./src/vocab.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit"

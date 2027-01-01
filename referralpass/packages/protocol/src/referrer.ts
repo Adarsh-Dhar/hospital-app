@@ -1,0 +1,199 @@
+// Referring-hospital workflow: request -> needs_info -> sent -> accepted ->
+// en_route -> handed_over (or rejected anywhere before acceptance). Moved out
+// of northstar/src/lib/core.ts so every onboarded hospital can send referrals.
+import crypto from "node:crypto";
+import type { AgentContext, Json, SignedMessage } from "./index";
+
+export const REQUEST_FIELDS = [
+  "patientRef",
+  "approvedBy",
+  "service",
+  "bed",
+  "urgency",
+  "consentRef",
+  "report",
+] as const;
+
+export interface ReceiverInfo {
+  name: string;
+  url: string;
+  services: string[];
+  bedCategories?: string[];
+}
+
+export interface ReferrerTransfer extends Json {
+  id: string;
+  receiver?: string;
+  direction?: "out";
+  status: string;
+  patientRef?: string;
+  approvedBy?: string;
+  service?: string;
+  bed?: string;
+  urgency?: string;
+  consentRef?: string;
+  report?: string;
+  missing?: string[];
+  reason?: string;
+  warning?: string;
+  receipt?: Json;
+  unit?: string;
+  ackedAt?: number;
+  proof?: unknown;
+  requestedAt?: number;
+}
+
+export interface ReferrerOptions {
+  // Verified hospitals this hospital may refer to (partner manifests).
+  receivers: () => Promise<ReceiverInfo[]>;
+}
+
+const pick = (p: Json) =>
+  Object.fromEntries(REQUEST_FIELDS.map(k => [k, p[k]]));
+
+export function createReferrer(agent: AgentContext, opts: ReferrerOptions) {
+  const transfers = () =>
+    (Object.values(agent.state.transfers) as ReferrerTransfer[]).filter(t => t.direction === "out");
+
+  async function ask(type: string, body: Json): Promise<ReferrerTransfer> {
+    const peer = String(
+      (agent.state.transfers[body.id as string] as ReferrerTransfer | undefined)?.receiver ?? "",
+    );
+    if (!peer) throw new Error("unknown receiver");
+    const m = agent.sign(peer, type, body);
+    const r = (await agent.getJSON<SignedMessage>(`${peer}/a2a`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(m),
+      timeoutMs: 10000,
+    }));
+    const reply = await agent.verify(r, peer);
+    if (reply.re !== m.nonce || reply.body.id !== body.id) throw new Error("reply does not match request");
+    const t = agent.state.transfers[body.id as string] as ReferrerTransfer | undefined;
+    if (!t) throw new Error("unknown transfer");
+    if (reply.body.status !== t.status) {
+      t.status = String(reply.body.status);
+      agent.log(`status.${t.status}`, { id: t.id, sig: reply.sig });
+    }
+    Object.assign(t, {
+      missing: reply.body.missing,
+      reason: reply.body.reason,
+      receipt: reply.body.receipt,
+      warning: reply.body.warning,
+      unit: reply.body.unit,
+    });
+    const receipt = t.receipt as { acceptedAt?: number } | undefined;
+    if (["accepted", "en_route"].includes(t.status) && t.ackedAt !== receipt?.acceptedAt) {
+      const prev = t.ackedAt;
+      t.ackedAt = receipt?.acceptedAt;
+      t.proof = reply;
+      try {
+        await ask("transfer.ack", { id: t.id });
+        agent.log("acceptance.verified", { id: t.id });
+      } catch (e) {
+        t.ackedAt = prev;
+        throw e;
+      }
+    }
+    agent.save();
+    return t;
+  }
+
+  function getTransfer(id: string): ReferrerTransfer {
+    const t = agent.state.transfers[id] as ReferrerTransfer | undefined;
+    if (!t || t.direction !== "out") throw new Error("unknown transfer");
+    return t;
+  }
+
+  // Fields safe to return to the staff UI.
+  function viewTransfer(t: ReferrerTransfer): Json {
+    return {
+      id: t.id,
+      receiver: t.receiver,
+      status: t.status,
+      missing: t.missing,
+      reason: t.reason,
+      warning: t.warning,
+      receipt: t.receipt,
+      unit: t.unit,
+      requestedAt: t.requestedAt,
+    };
+  }
+
+  async function requestTransfer(p: Json): Promise<ReferrerTransfer> {
+    for (const k of ["patientRef", "approvedBy", "service", "bed", "urgency"] as const) {
+      if (!String(p[k] ?? "").trim()) throw new Error(`${k} is required`);
+    }
+    if (!String(p.patientRef).startsWith("SIM-")) {
+      throw new Error("demo accepts synthetic SIM- references only");
+    }
+    const known = await opts.receivers();
+    const target = known.find(r => r.url === String(p.receiver ?? ""));
+    if (!target) throw new Error("unknown or unapproved receiving hospital");
+    if (target.services.length && !target.services.includes(String(p.service))) {
+      throw new Error("receiver does not support this service");
+    }
+    if (target.bedCategories?.length && !target.bedCategories.includes(String(p.bed))) {
+      throw new Error("receiver does not support this bed category");
+    }
+    const id = `TR-${crypto.randomUUID().slice(0, 8)}`;
+    const t = {
+      ...pick(p),
+      id,
+      receiver: target.url,
+      direction: "out",
+      status: "sending",
+      missing: [],
+      requestedAt: Date.now(),
+    } as ReferrerTransfer;
+    agent.state.transfers[id] = t;
+    agent.log("request.approved", { id, by: p.approvedBy });
+    agent.log(target.services.length ? "discovery.ok" : "discovery.offline", {
+      id,
+      receiver: target.name,
+      services: target.services,
+    });
+    agent.save();
+    try {
+      return await ask("transfer.request", { ...pick(p), id });
+    } catch {
+      return t;
+    }
+  }
+
+  function sendEta(id: string, etaMinutes: number) {
+    getTransfer(id);
+    return ask("transfer.eta", { id, etaMinutes });
+  }
+
+  function sendInfo(id: string, consentRef: string, report: string) {
+    getTransfer(id);
+    return ask("transfer.info", { id, consentRef, report });
+  }
+
+  async function depart(id: string, etaMinutes: number) {
+    getTransfer(id);
+    const t = await ask("transfer.status", { id });
+    if (t.status !== "accepted") throw new Error(`no active acceptance: ${t.status}`);
+    return ask("transfer.depart", { id, etaMinutes });
+  }
+
+  // Push pending updates until the receiver decides; safe to run on an interval.
+  async function retryPending() {
+    for (const t of transfers()) {
+      if (["rejected", "handed_over"].includes(t.status)) continue;
+      try {
+        if (t.status === "sending") await ask("transfer.request", { ...pick(t), id: t.id });
+        else await ask("transfer.status", { id: t.id });
+      } catch {
+        /* receiver may be offline; try again next tick */
+      }
+    }
+  }
+
+  function outgoingView() {
+    return { transfers: transfers().map(viewTransfer) };
+  }
+
+  return { ask, getTransfer, requestTransfer, sendEta, sendInfo, depart, retryPending, outgoingView };
+}

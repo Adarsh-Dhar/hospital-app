@@ -1,0 +1,200 @@
+"use client";
+
+import { useParams } from "next/navigation";
+import { useCallback, useEffect, useState } from "react";
+import { api, SignInButton, useOrgs } from "@/components/auth";
+import { HospitalNav } from "@/components/nav";
+import { BED_CATEGORIES } from "@referralpass/protocol/vocab";
+
+type T = {
+  id: string; status: string; patientRef?: string; service?: string; bed?: string;
+  receiver?: string; reason?: string; warning?: string; missing?: string[];
+  receipt?: { authorisedBy?: string; unit?: string; validUntil?: number };
+  unit?: string; requestedAt?: number;
+};
+type Receiver = { name: string; url: string; services: string[]; bedCategories?: string[] };
+type View = {
+  transfers: T[];
+  outgoing: { transfers: T[] };
+  receivers: Receiver[];
+  capacity: { beds?: { id: string; code: string; free: boolean }[] } | Record<string, unknown>;
+};
+
+const STATUS_COLOR: Record<string, string> = {
+  awaiting_clinician: "#b45309", accepted: "#15803d", en_route: "#1d4ed8",
+  arrived: "#15803d", handed_over: "#6b7280", rejected: "#b91c1c", revoked: "#b91c1c",
+  needs_info: "#7c3aed", expired: "#6b7280", sending: "#6b7280",
+};
+
+export default function TransfersPage() {
+  const { orgId } = useParams<{ orgId: string }>();
+  const { orgs, reload } = useOrgs();
+  const [view, setView] = useState<View | null>(null);
+  const [error, setError] = useState("");
+  const [form, setForm] = useState({ receiver: "", patientRef: "", approvedBy: "", service: "", bed: "icu", urgency: "routine", consentRef: "", report: "" });
+
+  const load = useCallback(() => {
+    api(`/api/orgs/${orgId}/transfers`).then(setView).catch(e => setError((e as Error).message));
+  }, [orgId]);
+  useEffect(load, [load]);
+  useEffect(() => {
+    const t = setInterval(load, 5000);
+    return () => clearInterval(t);
+  }, [load]);
+
+  const run = (body: Record<string, unknown>) => {
+    setError("");
+    api(`/api/orgs/${orgId}/transfers`, body).then(load).catch(e => setError((e as Error).message));
+  };
+
+  if (!orgs) return <main><SignInButton onDone={reload} /></main>;
+  if (!view) return <main>{error || "Loading…"}</main>;
+
+  const target = view.receivers.find(r => r.url === form.receiver);
+  const bedCats = target?.bedCategories?.length ? target.bedCategories : [...BED_CATEGORIES];
+  const services = target?.services.length ? target.services : [];
+  const freeBeds = Array.isArray((view.capacity as { beds?: unknown[] }).beds)
+    ? ((view.capacity as { beds: { id: string; code: string; free: boolean }[] }).beds)
+    : [];
+
+  const Status = ({ t }: { t: T }) => (
+    <span style={{ color: STATUS_COLOR[t.status] ?? "#000", fontWeight: 600 }}>{t.status}</span>
+  );
+
+  return (
+    <main>
+      <HospitalNav orgId={orgId} />
+      <h1>Transfers</h1>
+      {error && <p style={{ color: "crimson" }}>{error}</p>}
+
+      <h2>Outgoing referrals</h2>
+      <form
+        onSubmit={e => {
+          e.preventDefault();
+          run({ action: "request", ...form });
+        }}
+        style={{ border: "1px solid #ccc", padding: "0.6rem", marginBottom: "1rem" }}
+      >
+        <p>
+          <select required value={form.receiver} onChange={e => setForm({ ...form, receiver: e.target.value, service: "", bed: "" })}>
+            <option value="">receiving hospital…</option>
+            {view.receivers.map(r => <option key={r.url} value={r.url}>{r.name}</option>)}
+          </select>{" "}
+          service{" "}
+          <select required value={form.service} onChange={e => setForm({ ...form, service: e.target.value })}>
+            <option value="">…</option>
+            {services.map(s => <option key={s}>{s}</option>)}
+          </select>{" "}
+          bed{" "}
+          <select required value={form.bed} onChange={e => setForm({ ...form, bed: e.target.value })}>
+            {bedCats.map(c => <option key={c}>{c}</option>)}
+          </select>{" "}
+          urgency{" "}
+          <select value={form.urgency} onChange={e => setForm({ ...form, urgency: e.target.value })}>
+            {["routine", "urgent", "emergency"].map(u => <option key={u}>{u}</option>)}
+          </select>
+        </p>
+        <p>
+          patient ref (SIM-…) <input required value={form.patientRef} onChange={e => setForm({ ...form, patientRef: e.target.value })} />{" "}
+          approved by <input required value={form.approvedBy} onChange={e => setForm({ ...form, approvedBy: e.target.value })} />
+        </p>
+        <p>
+          consent ref <input value={form.consentRef} onChange={e => setForm({ ...form, consentRef: e.target.value })} />{" "}
+          report <input value={form.report} onChange={e => setForm({ ...form, report: e.target.value })} />
+        </p>
+        <button disabled={!view.receivers.length}>Send referral</button>
+        {!view.receivers.length && <span> — add a partner first</span>}
+      </form>
+
+      <table border={1} cellPadding={6} style={{ borderCollapse: "collapse", marginBottom: "2rem" }}>
+        <thead><tr><th>ID</th><th>To</th><th>Patient</th><th>Service</th><th>Bed</th><th>Status</th><th>Unit</th><th>Actions</th></tr></thead>
+        <tbody>
+          {view.outgoing.transfers.map(t => (
+            <tr key={t.id}>
+              <td>{t.id}</td>
+              <td>{view.receivers.find(r => r.url === t.receiver)?.name ?? t.receiver}</td>
+              <td>{t.patientRef}</td>
+              <td>{t.service}</td>
+              <td>{t.bed}</td>
+              <td><Status t={t} />{t.warning ? ` ⚠ ${t.warning}` : ""}{t.reason ? ` — ${t.reason}` : ""}</td>
+              <td>{t.unit ?? t.receipt?.unit ?? ""}</td>
+              <td>
+                {t.status === "needs_info" && (
+                  <button onClick={() => {
+                    const consentRef = prompt("consent ref");
+                    const report = prompt("report summary");
+                    if (consentRef !== null && report !== null) run({ action: "info", id: t.id, consentRef, report });
+                  }}>send info</button>
+                )}
+                {t.status === "accepted" && (
+                  <button onClick={() => {
+                    const eta = Number(prompt("ETA minutes", "30"));
+                    if (eta) run({ action: "depart", id: t.id, etaMinutes: eta });
+                  }}>depart</button>
+                )}
+                {t.status === "en_route" && (
+                  <button onClick={() => {
+                    const eta = Number(prompt("new ETA minutes"));
+                    if (eta) run({ action: "eta", id: t.id, etaMinutes: eta });
+                  }}>update ETA</button>
+                )}
+              </td>
+            </tr>
+          ))}
+          {view.outgoing.transfers.length === 0 && <tr><td colSpan={8}>No outgoing referrals</td></tr>}
+        </tbody>
+      </table>
+
+      <h2>Incoming referrals</h2>
+      <table border={1} cellPadding={6} style={{ borderCollapse: "collapse" }}>
+        <thead><tr><th>ID</th><th>From</th><th>Patient</th><th>Service</th><th>Bed</th><th>Status</th><th>Unit</th><th>Actions</th></tr></thead>
+        <tbody>
+          {view.transfers.map(t => (
+            <tr key={t.id}>
+              <td>{t.id}</td>
+              <td>{t.receiver ? "" : String((t as unknown as { from?: string }).from ?? "").replace(/^https?:\/\//, "").split("/")[0]}</td>
+              <td>{t.patientRef}<br /><small>{t.missing?.length ? `missing: ${t.missing.join(", ")}` : ""}{t.reason ? ` — ${t.reason}` : ""}</small></td>
+              <td>{t.service}</td>
+              <td>{t.bed}</td>
+              <td><Status t={t} /></td>
+              <td>{t.unit ?? t.receipt?.unit ?? ""}</td>
+              <td>
+                {["awaiting_clinician", "expired", "revoked"].includes(t.status) && (
+                  <>
+                    <button onClick={() => {
+                      const reason = prompt("question for the referrer");
+                      if (reason) run({ action: "ask", id: t.id, reason });
+                    }}>ask</button>{" "}
+                    <button onClick={() => {
+                      if (!confirm("Confirm specialist review and accept?")) return;
+                      const bedId = freeBeds.length ? prompt(`free bed id (blank = auto)\n${freeBeds.filter(b => b.free).map(b => `${b.id}=${b.code}`).join("\n")}`, "") : "";
+                      run({ action: "accept", id: t.id, specialistConfirmed: true, bedId: bedId || undefined });
+                    }}>accept</button>{" "}
+                    <button onClick={() => {
+                      const reason = prompt("rejection reason");
+                      if (reason) run({ action: "reject", id: t.id, reason });
+                    }}>reject</button>
+                  </>
+                )}
+                {t.status === "accepted" && (
+                  <>
+                    <button onClick={() => run({ action: "revoke", id: t.id, reason: "revoked by receiving clinician" })}>revoke</button>{" "}
+                    <button onClick={() => run({ action: "arrive", id: t.id })}>arrived</button>
+                  </>
+                )}
+                {t.status === "en_route" && (
+                  <>
+                    <button onClick={() => run({ action: "revoke", id: t.id, reason: "revoked in transit" })}>revoke</button>{" "}
+                    <button onClick={() => run({ action: "arrive", id: t.id })}>arrived</button>
+                  </>
+                )}
+                {t.status === "arrived" && <button onClick={() => run({ action: "handover", id: t.id })}>handed over</button>}
+              </td>
+            </tr>
+          ))}
+          {view.transfers.length === 0 && <tr><td colSpan={8}>No incoming referrals</td></tr>}
+        </tbody>
+      </table>
+    </main>
+  );
+}
