@@ -4,12 +4,13 @@ import { useParams } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import { api, SignInButton, useOrgs } from "@/components/auth";
 import { HospitalNav } from "@/components/nav";
-import { BED_CATEGORIES, SERVICE_CODES } from "@referralpass/protocol/vocab";
+import { BED_CATEGORIES, RESOURCE_KINDS, SERVICE_CODES } from "@referralpass/protocol/vocab";
 
 type Node = { id: string; parentId: string | null; type: string; name: string; code?: string; serviceCodes: string[]; active: boolean; order: number };
 type BedType = { id: string; label: string; category: string };
 type Bed = { id: string; nodeId: string; code: string; bedTypeId: string; active: boolean };
-type Structure = { version: number; revision: number; nodes: Node[]; bedTypes: BedType[]; beds: Bed[] };
+type Resource = { id: string; nodeId: string; kind: string; label: string; capacity: number; active: boolean };
+type Structure = { version: number; revision: number; nodes: Node[]; bedTypes: BedType[]; beds: Bed[]; resources?: Resource[] };
 type Draft = {
   draft: Structure | null;
   revision: number;
@@ -101,6 +102,9 @@ export default function StructurePage() {
       <h2>Bed types</h2>
       <BedTypes orgId={orgId} bedTypes={draft?.bedTypes ?? []} run={run} revision={revision} />
 
+      <h2>Resources</h2>
+      <Resources orgId={orgId} nodes={draft?.nodes ?? []} resources={draft?.resources ?? []} run={run} revision={revision} />
+
       <h2>Publish</h2>
       <button
         onClick={() =>
@@ -159,6 +163,8 @@ function NodeRow(props: {
   const [form, setForm] = useState({ name: node.name, parentId: node.parentId ?? "", order: node.order, active: node.active, services: node.serviceCodes });
   const [child, setChild] = useState({ type: childTypes(node.type)[0] ?? "", name: "", services: [] as string[] });
   const [bedForm, setBedForm] = useState({ bedTypeId: bedTypes[0]?.id ?? "", codes: "", prefix: "", from: "", to: "", pad: "2" });
+  const [bedEdit, setBedEdit] = useState("");
+  const [bedDraft, setBedDraft] = useState({ code: "", bedTypeId: "", nodeId: "" });
 
   const moveTargets = allNodes.filter(n => n.id !== node.id && LEVEL[n.type] < LEVEL[node.type]);
 
@@ -259,14 +265,47 @@ function NodeRow(props: {
 
       <div style={{ marginTop: "0.3rem" }}>
         {bedsOf(node.id).map(b => (
-          <span key={b.id} style={{ marginRight: "0.6rem", fontSize: "0.9em" }}>
+          <span key={b.id} style={{ marginRight: "0.6rem", fontSize: "0.9em", display: "inline-block" }}>
             {b.code} ({typeLabel(b.bedTypeId)})
+            <button
+              style={{ ...btn, fontSize: "0.8em" }}
+              onClick={() => {
+                setBedEdit(bedEdit === b.id ? "" : b.id);
+                setBedDraft({ code: b.code, bedTypeId: b.bedTypeId, nodeId: b.nodeId });
+              }}
+            >
+              edit
+            </button>
             <button
               style={{ ...btn, fontSize: "0.8em" }}
               onClick={() => run(() => api(`/api/orgs/${orgId}/structure/beds/${b.id}`, { active: !b.active, revision }, "PATCH"))}
             >
               {b.active ? "deactivate" : "activate"}
             </button>
+            {bedEdit === b.id && (
+              <span style={{ display: "block", marginTop: "0.2rem" }}>
+                <input value={bedDraft.code} onChange={e => setBedDraft({ ...bedDraft, code: e.target.value })} style={{ width: "6rem" }} />{" "}
+                <select value={bedDraft.bedTypeId} onChange={e => setBedDraft({ ...bedDraft, bedTypeId: e.target.value })}>
+                  {bedTypes.map(t => <option key={t.id} value={t.id}>{t.label} ({t.category})</option>)}
+                </select>{" "}
+                <select value={bedDraft.nodeId} onChange={e => setBedDraft({ ...bedDraft, nodeId: e.target.value })}>
+                  {allNodes.map(n => <option key={n.id} value={n.id}>{n.name} ({n.type})</option>)}
+                </select>{" "}
+                <button
+                  style={{ fontSize: "0.8em" }}
+                  onClick={() =>
+                    run(async () => {
+                      await api(`/api/orgs/${orgId}/structure/beds/${b.id}`, {
+                        code: bedDraft.code, bedTypeId: bedDraft.bedTypeId, nodeId: bedDraft.nodeId, revision,
+                      }, "PATCH");
+                      setBedEdit("");
+                    })
+                  }
+                >
+                  save
+                </button>
+              </span>
+            )}
           </span>
         ))}
         {bedTypes.length > 0 && (
@@ -313,6 +352,8 @@ function NodeRow(props: {
 function BedTypes(props: { orgId: string; bedTypes: BedType[]; run: (fn: () => Promise<unknown>) => void; revision: number }) {
   const { orgId, bedTypes, run, revision } = props;
   const [form, setForm] = useState({ label: "", category: "general" });
+  const [editId, setEditId] = useState("");
+  const [edit, setEdit] = useState({ label: "", category: "general" });
   return (
     <div>
       <ul>
@@ -320,10 +361,37 @@ function BedTypes(props: { orgId: string; bedTypes: BedType[]; run: (fn: () => P
           <li key={t.id}>
             {t.label} <span style={{ color: "#666" }}>({t.category})</span>{" "}
             <button
+              onClick={() => {
+                setEditId(editId === t.id ? "" : t.id);
+                setEdit({ label: t.label, category: t.category });
+              }}
+            >
+              edit
+            </button>{" "}
+            <button
               onClick={() => run(() => api(`/api/orgs/${orgId}/structure/bed-types/${t.id}`, { revision }, "DELETE"))}
             >
               remove
             </button>
+            {editId === t.id && (
+              <span>
+                {" "}
+                <input value={edit.label} onChange={e => setEdit({ ...edit, label: e.target.value })} style={{ width: "10rem" }} />{" "}
+                <select value={edit.category} onChange={e => setEdit({ ...edit, category: e.target.value })}>
+                  {BED_CATEGORIES.map(c => <option key={c} value={c}>{c}</option>)}
+                </select>{" "}
+                <button
+                  onClick={() =>
+                    run(async () => {
+                      await api(`/api/orgs/${orgId}/structure/bed-types/${t.id}`, { ...edit, revision }, "PATCH");
+                      setEditId("");
+                    })
+                  }
+                >
+                  save
+                </button>
+              </span>
+            )}
           </li>
         ))}
       </ul>
@@ -341,6 +409,107 @@ function BedTypes(props: { orgId: string; bedTypes: BedType[]; run: (fn: () => P
           }
         >
           Add bed type
+        </button>
+      </p>
+    </div>
+  );
+}
+
+function Resources(props: {
+  orgId: string;
+  nodes: Node[];
+  resources: Resource[];
+  run: (fn: () => Promise<unknown>) => void;
+  revision: number;
+}) {
+  const { orgId, nodes, resources, run, revision } = props;
+  const [form, setForm] = useState({ nodeId: "", kind: "theatre", label: "", capacity: "1" });
+  const [editId, setEditId] = useState("");
+  const [edit, setEdit] = useState({ nodeId: "", kind: "theatre", label: "", capacity: "1" });
+
+  const pathOf = (nodeId: string): string => {
+    const names: string[] = [];
+    let n = nodes.find(x => x.id === nodeId);
+    const seen = new Set<string>();
+    while (n && !seen.has(n.id)) {
+      seen.add(n.id);
+      names.unshift(n.name);
+      n = n.parentId ? nodes.find(x => x.id === n!.parentId) : undefined;
+    }
+    return names.join(" / ");
+  };
+
+  const nodeOptions = nodes.map(n => <option key={n.id} value={n.id}>{pathOf(n.id)} ({n.type})</option>);
+
+  return (
+    <div>
+      <ul>
+        {resources.map(r => (
+          <li key={r.id}>
+            {r.label} <span style={{ color: "#666" }}>({r.kind}{r.capacity > 1 ? ` ×${r.capacity}` : ""}{r.active ? "" : ", inactive"})</span>{" "}
+            <small>{pathOf(r.nodeId)}</small>{" "}
+            <button
+              onClick={() => {
+                setEditId(editId === r.id ? "" : r.id);
+                setEdit({ nodeId: r.nodeId, kind: r.kind, label: r.label, capacity: String(r.capacity) });
+              }}
+            >
+              edit
+            </button>{" "}
+            <button
+              onClick={() => run(() => api(`/api/orgs/${orgId}/structure/resources/${r.id}`, { active: !r.active, revision }, "PATCH"))}
+            >
+              {r.active ? "deactivate" : "activate"}
+            </button>
+            {editId === r.id && (
+              <p>
+                <input value={edit.label} onChange={e => setEdit({ ...edit, label: e.target.value })} style={{ width: "12rem" }} />{" "}
+                <select value={edit.kind} onChange={e => setEdit({ ...edit, kind: e.target.value })}>
+                  {RESOURCE_KINDS.map(k => <option key={k} value={k}>{k}</option>)}
+                </select>{" "}
+                <select value={edit.nodeId} onChange={e => setEdit({ ...edit, nodeId: e.target.value })}>
+                  {nodeOptions}
+                </select>{" "}
+                capacity <input type="number" min={1} value={edit.capacity} onChange={e => setEdit({ ...edit, capacity: e.target.value })} style={{ width: "4rem" }} />{" "}
+                <button
+                  onClick={() =>
+                    run(async () => {
+                      await api(`/api/orgs/${orgId}/structure/resources/${r.id}`, {
+                        label: edit.label, kind: edit.kind, nodeId: edit.nodeId, capacity: Number(edit.capacity), revision,
+                      }, "PATCH");
+                      setEditId("");
+                    })
+                  }
+                >
+                  save
+                </button>
+              </p>
+            )}
+          </li>
+        ))}
+        {resources.length === 0 && <li>None yet</li>}
+      </ul>
+      <p>
+        <select value={form.nodeId} onChange={e => setForm({ ...form, nodeId: e.target.value })}>
+          <option value="">attach to unit…</option>
+          {nodeOptions}
+        </select>{" "}
+        <select value={form.kind} onChange={e => setForm({ ...form, kind: e.target.value })}>
+          {RESOURCE_KINDS.map(k => <option key={k} value={k}>{k}</option>)}
+        </select>{" "}
+        <input placeholder="label (e.g. Theatre 2)" value={form.label} onChange={e => setForm({ ...form, label: e.target.value })} style={{ width: "12rem" }} />{" "}
+        capacity <input type="number" min={1} value={form.capacity} onChange={e => setForm({ ...form, capacity: e.target.value })} style={{ width: "4rem" }} />{" "}
+        <button
+          onClick={() =>
+            run(async () => {
+              await api(`/api/orgs/${orgId}/structure/resources`, {
+                nodeId: form.nodeId, kind: form.kind, label: form.label, capacity: Number(form.capacity), revision,
+              });
+              setForm({ ...form, label: "" });
+            })
+          }
+        >
+          Add resource
         </button>
       </p>
     </div>

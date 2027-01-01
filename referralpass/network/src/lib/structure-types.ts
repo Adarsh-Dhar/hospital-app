@@ -37,6 +37,17 @@ export interface Bed {
   active: boolean;
 }
 
+// A bookable shared resource (theatre, imaging suite, lab) attached to a
+// node. capacity is how many sessions it can run at once.
+export interface Resource {
+  id: string;
+  nodeId: string;
+  kind: string;
+  label: string;
+  capacity: number;
+  active: boolean;
+}
+
 // A Structure is one immutable published version. version 0 / revision track
 // the editable draft; published snapshots keep version >= 1.
 export interface Structure {
@@ -45,6 +56,7 @@ export interface Structure {
   nodes: Node[];
   bedTypes: BedType[];
   beds: Bed[];
+  resources: Resource[];
   // Set on published snapshots only.
   publishedBy?: string;
   publishedAt?: number;

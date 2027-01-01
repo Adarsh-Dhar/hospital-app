@@ -2,12 +2,13 @@
 // All mutations run against the draft inside StructureStoreData; publishing
 // snapshots the draft as an immutable version and derives org.services.
 import crypto from "node:crypto";
-import { BED_CATEGORIES, SERVICE_CODES } from "@referralpass/protocol/vocab";
+import { BED_CATEGORIES, RESOURCE_KINDS, SERVICE_CODES } from "@referralpass/protocol/vocab";
 import type {
   Bed,
   BedType,
   Node,
   NodeType,
+  Resource,
   Structure,
   StructureStoreData,
 } from "./structure-types";
@@ -37,7 +38,7 @@ const LEVEL: Record<NodeType, number> = {
 const id = (p: string) => `${p}-${crypto.randomUUID().slice(0, 8)}`;
 
 export function emptyStructure(): Structure {
-  return { version: 0, revision: 0, nodes: [], bedTypes: [], beds: [] };
+  return { version: 0, revision: 0, nodes: [], bedTypes: [], beds: [], resources: [] };
 }
 
 export function draftOf(data: StructureStoreData): Structure {
@@ -319,6 +320,60 @@ export function updateBed(
 }
 
 // ---------------------------------------------------------------------------
+// Resources (theatres, imaging, labs): bookable shared capacity on a node.
+
+export function addResource(
+  data: StructureStoreData,
+  input: { nodeId: string; kind: string; label: string; capacity?: number; revision?: number },
+): Resource {
+  const s = draftOf(data);
+  requireRevision(s, input.revision);
+  if (!byId(s.nodes, input.nodeId)) throw new Error("unknown node");
+  if (!(RESOURCE_KINDS as readonly string[]).includes(input.kind)) {
+    throw new Error(`unknown resource kind — use one of: ${RESOURCE_KINDS.join(", ")}`);
+  }
+  const label = String(input.label ?? "").trim();
+  if (!label || label.length > 120) throw new Error("label is required (max 120 characters)");
+  const capacity = Number.isInteger(input.capacity) && Number(input.capacity) > 0 ? Number(input.capacity) : 1;
+  const r: Resource = { id: id("r"), nodeId: input.nodeId, kind: input.kind, label, capacity, active: true };
+  (s.resources ??= []).push(r);
+  bump(data, s);
+  return r;
+}
+
+export function updateResource(
+  data: StructureStoreData,
+  resourceId: string,
+  patch: { nodeId?: string; kind?: string; label?: string; capacity?: number; active?: boolean; revision?: number },
+): Resource {
+  const s = draftOf(data);
+  requireRevision(s, patch.revision);
+  const r = (s.resources ?? []).find(x => x.id === resourceId);
+  if (!r) throw new Error("unknown resource");
+  if (patch.nodeId !== undefined) {
+    if (!byId(s.nodes, patch.nodeId)) throw new Error("unknown node");
+    r.nodeId = patch.nodeId;
+  }
+  if (patch.kind !== undefined) {
+    if (!(RESOURCE_KINDS as readonly string[]).includes(patch.kind)) {
+      throw new Error(`unknown resource kind — use one of: ${RESOURCE_KINDS.join(", ")}`);
+    }
+    r.kind = patch.kind;
+  }
+  if (patch.label !== undefined) {
+    const label = String(patch.label).trim();
+    if (!label || label.length > 120) throw new Error("label is required (max 120 characters)");
+    r.label = label;
+  }
+  if (patch.capacity !== undefined && Number.isInteger(patch.capacity) && patch.capacity > 0) {
+    r.capacity = patch.capacity;
+  }
+  if (patch.active !== undefined) r.active = Boolean(patch.active);
+  bump(data, s);
+  return r;
+}
+
+// ---------------------------------------------------------------------------
 // Validation
 
 export function validate(s: Structure): string[] {
@@ -359,6 +414,10 @@ export function validate(s: Structure): string[] {
     if (!typeIds.has(b.bedTypeId)) errors.push(`bed ${b.id}: unknown bed type`);
     if (codes.has(b.code)) errors.push(`bed ${b.id}: duplicate code ${b.code}`);
     codes.add(b.code);
+  }
+  for (const r of s.resources ?? []) {
+    if (!nodeIds.has(r.nodeId)) errors.push(`resource ${r.id}: unknown node`);
+    if (!(RESOURCE_KINDS as readonly string[]).includes(r.kind)) errors.push(`resource ${r.id}: unknown kind ${r.kind}`);
   }
   if (!s.nodes.length) errors.push("structure has no nodes");
   return errors;
@@ -429,6 +488,7 @@ export function publish(
     nodes: draft.nodes.map(n => ({ ...n, serviceCodes: [...n.serviceCodes] })),
     bedTypes: draft.bedTypes.map(t => ({ ...t })),
     beds: draft.beds.map(b => ({ ...b, capabilities: [...b.capabilities] })),
+    resources: (draft.resources ?? []).map(r => ({ ...r })),
   };
   data.versions[version] = snapshot;
   // The draft stays as the working copy for the next revision; only the

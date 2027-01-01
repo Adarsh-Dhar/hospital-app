@@ -1,8 +1,11 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { signOut } from "@/components/auth";
 
 export function HospitalNav({ orgId }: { orgId: string }) {
+  const router = useRouter();
   const base = `/h/${orgId}`;
   const links: [string, string][] = [
     ["Dashboard", base],
@@ -11,6 +14,7 @@ export function HospitalNav({ orgId }: { orgId: string }) {
     ["Staff", `${base}/staff`],
     ["Partners", `${base}/partners`],
     ["Transfers", `${base}/transfers`],
+    ["Calendar", `${base}/calendar`],
   ];
   return (
     <nav style={{ display: "flex", gap: "1rem", flexWrap: "wrap", marginBottom: "1rem" }}>
@@ -20,6 +24,12 @@ export function HospitalNav({ orgId }: { orgId: string }) {
         </Link>
       ))}
       <Link href="/">← Network</Link>
+      <button
+        onClick={() => signOut().then(() => router.push("/"))}
+        style={{ marginLeft: "auto" }}
+      >
+        Sign out
+      </button>
     </nav>
   );
 }

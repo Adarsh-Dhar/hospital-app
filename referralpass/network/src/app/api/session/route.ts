@@ -9,3 +9,11 @@ export const POST = route(async (_req, _p, body) => {
     { headers: { "set-cookie": `${auth.cookieName}=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=28800${secure}` } },
   );
 });
+
+export const DELETE = route(async () => {
+  const secure = process.env.NODE_ENV === "production" ? "; Secure" : "";
+  return Response.json(
+    { ok: true },
+    { headers: { "set-cookie": `${auth.cookieName}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${secure}` } },
+  );
+});

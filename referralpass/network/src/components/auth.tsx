@@ -37,6 +37,10 @@ export function useOrgs() {
   return { orgs, reload: load };
 }
 
+export async function signOut() {
+  await api("/api/session", {}, "DELETE");
+}
+
 export function SignInButton({ onDone }: { onDone?: () => void }) {
   const [error, setError] = useState("");
   return (

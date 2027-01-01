@@ -214,6 +214,14 @@ export function createReceiver(agent: AgentContext, opts: ReceiverOptions) {
       t!.etaAt = Date.now() + Number(b.etaMinutes) * 60e3;
       agent.log("transport.eta", { id: t!.id, minutes: b.etaMinutes });
       agent.save();
+    } else if (msg.type === "transfer.cancel") {
+      // The referrer withdraws the referral; any held bed is released because
+      // holds only count accepted/en_route transfers.
+      const cur = getTransfer(String(b.id));
+      const s = String(view(cur).status);
+      need(!["arrived", "handed_over", "rejected", "cancelled"].includes(s), `cannot cancel from ${s}`);
+      cur.reason = String(b.reason ?? "").trim() || "cancelled by referrer";
+      await set(cur, "cancelled", { reason: cur.reason });
     } else if (msg.type === "transfer.ack") {
       need(t?.receipt, "nothing to acknowledge");
       agent.log("acceptance.acknowledged", { id: t!.id });

@@ -180,6 +180,23 @@ export function createReferrer(agent: AgentContext, opts: ReferrerOptions) {
     return ask("transfer.info", { id, consentRef, report });
   }
 
+  // Withdraw a referral. The receiver marks it cancelled and releases any bed
+  // it was holding; once the patient has arrived it is too late to cancel.
+  // If the receiver cannot be reached the local record is still cancelled so
+  // retryPending stops re-sending the request.
+  async function cancelTransfer(id: string, reason?: string) {
+    const t = getTransfer(id);
+    try {
+      return await ask("transfer.cancel", { id, reason });
+    } catch {
+      t.status = "cancelled";
+      t.reason = reason || "cancelled by referrer";
+      agent.log("transfer.cancelled", { id, offline: true });
+      agent.save();
+      return t;
+    }
+  }
+
   async function depart(id: string, etaMinutes: number) {
     getTransfer(id);
     const t = await ask("transfer.status", { id });
@@ -190,7 +207,7 @@ export function createReferrer(agent: AgentContext, opts: ReferrerOptions) {
   // Push pending updates until the receiver decides; safe to run on an interval.
   async function retryPending() {
     for (const t of transfers()) {
-      if (["rejected", "handed_over"].includes(t.status)) continue;
+      if (["rejected", "handed_over", "cancelled"].includes(t.status)) continue;
       try {
         if (t.status === "sending") await ask("transfer.request", { ...pick(t), id: t.id });
         else await ask("transfer.status", { id: t.id });
@@ -204,5 +221,5 @@ export function createReferrer(agent: AgentContext, opts: ReferrerOptions) {
     return { transfers: transfers().map(viewTransfer) };
   }
 
-  return { ask, getTransfer, requestTransfer, sendEta, sendInfo, depart, retryPending, outgoingView };
+  return { ask, getTransfer, requestTransfer, sendEta, sendInfo, depart, cancelTransfer, retryPending, outgoingView };
 }

@@ -25,6 +25,7 @@ type View = {
 const STATUS_COLOR: Record<string, string> = {
   awaiting_clinician: "#b45309", accepted: "#15803d", en_route: "#1d4ed8",
   arrived: "#15803d", handed_over: "#6b7280", rejected: "#b91c1c", revoked: "#b91c1c",
+  cancelled: "#6b7280",
   needs_info: "#7c3aed", expired: "#6b7280", sending: "#6b7280",
 };
 
@@ -34,6 +35,8 @@ export default function TransfersPage() {
   const [view, setView] = useState<View | null>(null);
   const [error, setError] = useState("");
   const [form, setForm] = useState({ receiver: "", patientRef: "", service: "", bed: "icu", urgency: "routine", consentRef: "", report: "", unitNodeId: "" });
+  const [pick, setPick] = useState<{ id: string; mode: "accept" | "arrive" } | null>(null);
+  const [bedChoice, setBedChoice] = useState("");
 
   const load = useCallback(() => {
     api(`/api/orgs/${orgId}/transfers`).then(setView).catch(e => setError((e as Error).message));
@@ -61,8 +64,15 @@ export default function TransfersPage() {
   const bedCats = target?.bedCategories?.length ? target.bedCategories : [...BED_CATEGORIES];
   const services = target?.services.length ? target.services : [];
   const freeBeds = Array.isArray((view.capacity as { beds?: unknown[] }).beds)
-    ? ((view.capacity as { beds: { id: string; code: string; free: boolean }[] }).beds)
+    ? ((view.capacity as { beds: { id: string; code: string; free: boolean; category?: string; path?: string[] }[] }).beds)
     : [];
+
+  // Beds a clinician can pick for a given request: free, and matching the
+  // requested bed category when the capacity data says what it is.
+  const pickableBeds = (t: T) =>
+    freeBeds.filter(b => b.free && (!t.bed || !b.category || b.category === t.bed));
+
+  const picking = pick ? view.transfers.find(t => t.id === pick.id) : undefined;
 
   const Status = ({ t }: { t: T }) => (
     <span style={{ color: STATUS_COLOR[t.status] ?? "#000", fontWeight: 600 }}>{t.status}</span>
@@ -156,6 +166,12 @@ export default function TransfersPage() {
                     if (eta) run({ action: "eta", id: t.id, etaMinutes: eta });
                   }}>update ETA</button>
                 )}
+                {canSend && !suspended && !["handed_over", "rejected", "cancelled"].includes(t.status) && (
+                  <button onClick={() => {
+                    const reason = prompt("cancel reason");
+                    if (reason !== null) run({ action: "cancel", id: t.id, reason });
+                  }}>cancel</button>
+                )}
               </td>
             </tr>
           ))}
@@ -183,11 +199,7 @@ export default function TransfersPage() {
                       const reason = prompt("question for the referrer");
                       if (reason) run({ action: "ask", id: t.id, reason });
                     }}>ask</button>{" "}
-                    <button onClick={() => {
-                      if (!confirm("Confirm specialist review and accept?")) return;
-                      const bedId = freeBeds.length ? prompt(`free bed id (blank = auto)\n${freeBeds.filter(b => b.free).map(b => `${b.id}=${b.code}`).join("\n")}`, "") : "";
-                      run({ action: "accept", id: t.id, specialistConfirmed: true, bedId: bedId || undefined });
-                    }}>accept</button>{" "}
+                    <button onClick={() => { setPick({ id: t.id, mode: "accept" }); setBedChoice(""); }}>accept</button>{" "}
                     <button onClick={() => {
                       const reason = prompt("rejection reason");
                       if (reason) run({ action: "reject", id: t.id, reason });
@@ -204,15 +216,39 @@ export default function TransfersPage() {
                   <button onClick={() => run({ action: "arrive", id: t.id })}>arrived</button>
                 )}
                 {canDecide && ["expired", "revoked"].includes(t.status) && (
-                  <button onClick={() => {
-                    const bedId = prompt("Acceptance lapsed. Free bed id:");
-                    if (bedId) run({ action: "arrive", id: t.id, bedId });
-                  }}>arrived</button>
+                  <button onClick={() => { setPick({ id: t.id, mode: "arrive" }); setBedChoice(""); }}>arrived</button>
                 )}
                 {canDecide && t.status === "arrived" && <button onClick={() => run({ action: "handover", id: t.id })}>handed over</button>}
               </td>
             </tr>
           ))}
+          {picking && (
+            <tr>
+              <td colSpan={8}>
+                choose a free bed for {picking.id}:{" "}
+                <select value={bedChoice} onChange={e => setBedChoice(e.target.value)}>
+                  {pick?.mode === "accept" && <option value="">auto-assign</option>}
+                  {pickableBeds(picking).map(b => (
+                    <option key={b.id} value={b.id}>{b.code}{b.path?.length ? ` — ${b.path.join(" / ")}` : ""}</option>
+                  ))}
+                </select>{" "}
+                <button
+                  disabled={pick!.mode === "arrive" && !bedChoice}
+                  title={pick!.mode === "arrive" && !bedChoice ? "a lapsed acceptance needs an explicit free bed" : undefined}
+                  onClick={() => {
+                    const bedId = bedChoice || undefined;
+                    const mode = pick!.mode;
+                    setPick(null); setBedChoice("");
+                    if (mode === "accept") run({ action: "accept", id: picking.id, specialistConfirmed: true, bedId });
+                    else run({ action: "arrive", id: picking.id, bedId });
+                  }}
+                >
+                  confirm
+                </button>{" "}
+                <button onClick={() => { setPick(null); setBedChoice(""); }}>cancel</button>
+              </td>
+            </tr>
+          )}
           {view.transfers.length === 0 && <tr><td colSpan={8}>No incoming referrals</td></tr>}
         </tbody>
       </table>

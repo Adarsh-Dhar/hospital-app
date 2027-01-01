@@ -154,6 +154,16 @@ export function bedCapacity(agent: AgentContext, orgId: string): CapacityProvide
               free: x.free,
             };
           }),
+        resources: (structure.resources ?? [])
+          .filter(r => r.active && activePath(structure, r.nodeId))
+          .map(r => ({
+            id: r.id,
+            kind: r.kind,
+            label: r.label,
+            capacity: r.capacity,
+            nodeId: r.nodeId,
+            path: pathOf(structure, r.nodeId),
+          })),
       };
     },
   };

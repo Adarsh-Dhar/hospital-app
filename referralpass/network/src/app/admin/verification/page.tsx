@@ -8,6 +8,7 @@ type Pending = {
   id: string; name: string; legalName: string; registrationNo: string;
   city: string; domain: string; status: string; createdAt?: number;
   verification: { status: string; by: string; reason: string; at: number }[];
+  documents: { id: string; name: string; size: number; uploadedBy: string; at: number }[];
 };
 
 export default function Verification() {
@@ -46,7 +47,7 @@ export default function Verification() {
       ) : (
         <table border={1} cellPadding={6} style={{ borderCollapse: "collapse" }}>
           <thead>
-            <tr><th>Hospital</th><th>Reg no</th><th>Domain</th><th>City</th><th>Status</th><th>History</th><th>Actions</th></tr>
+            <tr><th>Hospital</th><th>Reg no</th><th>Domain</th><th>City</th><th>Status</th><th>Documents</th><th>History</th><th>Actions</th></tr>
           </thead>
           <tbody>
             {list.map(o => (
@@ -56,6 +57,15 @@ export default function Verification() {
                 <td>{o.domain}</td>
                 <td>{o.city}</td>
                 <td>{o.status}</td>
+                <td>
+                  {(o.documents ?? []).map(d => (
+                    <div key={d.id}>
+                      <a href={`/api/orgs/${o.id}/documents/${d.id}`}>{d.name}</a>
+                      <br /><small>{Math.ceil(d.size / 1024)} KB · {d.uploadedBy}</small>
+                    </div>
+                  ))}
+                  {!(o.documents ?? []).length && <small>none</small>}
+                </td>
                 <td>
                   {o.verification.slice(-2).map((v, i) => (
                     <div key={i}><small>{v.status} by {v.by}: {v.reason}</small></div>
@@ -74,7 +84,7 @@ export default function Verification() {
                 </td>
               </tr>
             ))}
-            {list.length === 0 && <tr><td colSpan={7}>No hospitals registered</td></tr>}
+            {list.length === 0 && <tr><td colSpan={8}>No hospitals registered</td></tr>}
           </tbody>
         </table>
       )}

@@ -125,7 +125,7 @@ export const POST = route<{ orgId: string }>(async (req, { orgId }, body) => {
   const action = text(body.action, "action");
 
   // Outgoing referral actions (this hospital is the referrer).
-  if (["request", "info", "eta", "depart"].includes(action)) {
+  if (["request", "info", "eta", "depart", "cancel"].includes(action)) {
     const { email, memberships } = await member(req, orgId, [...SEND], { write: true });
     const h = await hospital(orgId);
     const id = String(body.id ?? "");
@@ -166,6 +166,7 @@ export const POST = route<{ orgId: string }>(async (req, { orgId }, body) => {
     if (!outgoingVisible(t, sendMs, s)) throw new Denied("outside your unit");
     if (action === "info") return h.refer.sendInfo(id, String(body.consentRef ?? ""), String(body.report ?? ""));
     if (action === "eta") return h.refer.sendEta(id, Number(body.etaMinutes));
+    if (action === "cancel") return h.refer.cancelTransfer(id, String(body.reason ?? ""));
     return h.refer.depart(id, Number(body.etaMinutes));
   }
 

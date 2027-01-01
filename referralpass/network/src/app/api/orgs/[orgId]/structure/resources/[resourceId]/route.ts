@@ -1,0 +1,39 @@
+import { member } from "@/lib/auth";
+import { route } from "@/lib/http";
+import { updateResource } from "@/lib/structure";
+import { storeFor } from "@/lib/structure-store";
+
+const EDITORS = ["owner", "admin", "structure_manager"] as const;
+type P = { orgId: string; resourceId: string };
+
+export const PATCH = route<P>(async (req, { orgId, resourceId }, body) => {
+  const store0 = storeFor(orgId);
+  const draft0 = (await store0.load()).draft;
+  const current = (draft0?.resources ?? []).find(r => r.id === resourceId);
+  await member(req, orgId, [...EDITORS], { write: true, nodeId: current?.nodeId });
+  if (body.nodeId) await member(req, orgId, [...EDITORS], { write: true, nodeId: String(body.nodeId) });
+  const store = storeFor(orgId);
+  const data = await store.load();
+  const resource = updateResource(data, resourceId, {
+    nodeId: body.nodeId !== undefined ? String(body.nodeId) : undefined,
+    kind: body.kind !== undefined ? String(body.kind) : undefined,
+    label: body.label !== undefined ? String(body.label) : undefined,
+    capacity: Number.isInteger(body.capacity) ? Number(body.capacity) : undefined,
+    active: body.active !== undefined ? body.active === true : undefined,
+    revision: Number.isInteger(body.revision) ? Number(body.revision) : undefined,
+  });
+  await store.save(data);
+  return { ok: true, resource };
+});
+
+// DELETE deactivates rather than deletes, matching nodes and beds.
+export const DELETE = route<P>(async (req, { orgId, resourceId }, body) => {
+  const draft = (await storeFor(orgId).load()).draft;
+  const current = (draft?.resources ?? []).find(r => r.id === resourceId);
+  await member(req, orgId, [...EDITORS], { write: true, nodeId: current?.nodeId });
+  const store = storeFor(orgId);
+  const data = await store.load();
+  updateResource(data, resourceId, { active: false, revision: Number.isInteger(body.revision) ? Number(body.revision) : undefined });
+  await store.save(data);
+  return { ok: true };
+});
