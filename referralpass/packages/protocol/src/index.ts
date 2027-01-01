@@ -246,3 +246,44 @@ export function createAuth(opts: { usersEnv?: string; secretEnv?: string; cookie
     cookieName,
   };
 }
+
+// ---------------------------------------------------------------------------
+// Shared HTTP helpers for the Next.js API routes. They only use the
+// Request/Response web APIs, so each app's route files stay one-liners and the
+// per-hospital files only hold env mapping, agent config and domain logic.
+
+export function unauthorized(): Response {
+  return Response.json({ error: "sign in required" }, { status: 401 });
+}
+
+export function sessionFromRequest(req: Request, auth: Auth): Session | null {
+  return auth.readCookie(req.headers.get("cookie"));
+}
+
+export function requireSession(req: Request, auth: Auth, roles?: string[]): Session | null {
+  const s = sessionFromRequest(req, auth);
+  return s && (!roles || roles.includes(s.role)) ? s : null;
+}
+
+function sessionCookie(auth: Auth, value: string, maxAge: number): string {
+  return `${auth.cookieName}=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}`;
+}
+
+export async function handleLogin(auth: Auth, req: Request): Promise<Response> {
+  const { username, password } = (await req.json().catch(() => ({}))) as {
+    username?: string;
+    password?: string;
+  };
+  const token = username && password ? auth.login(username, password) : null;
+  if (!token) return Response.json({ error: "wrong username or password" }, { status: 401 });
+  return Response.json({ ok: true }, { headers: { "set-cookie": sessionCookie(auth, token, 12 * 3600) } });
+}
+
+export function handleLogout(auth: Auth): Response {
+  return Response.json({ ok: true }, { headers: { "set-cookie": sessionCookie(auth, "", 0) } });
+}
+
+export function handleMe(auth: Auth, req: Request): Response {
+  const s = sessionFromRequest(req, auth);
+  return s ? Response.json({ user: { username: s.username, role: s.role } }) : unauthorized();
+}

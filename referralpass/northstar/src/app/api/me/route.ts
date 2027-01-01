@@ -1,7 +1,4 @@
-import { sessionUser, unauthorized } from "@/lib/auth";
+import { auth } from "@/lib/auth";
+import { handleMe } from "@referralpass/protocol";
 
-export async function GET() {
-  const s = await sessionUser();
-  if (!s) return unauthorized();
-  return Response.json({ user: s });
-}
+export const GET = (req: Request) => handleMe(auth, req);

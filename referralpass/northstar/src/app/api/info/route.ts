@@ -1,9 +1,9 @@
-import { requireRole, unauthorized } from "@/lib/auth";
+import { auth, SESSION_ROLES } from "@/lib/auth";
 import { sendInfo, viewTransfer } from "@/lib/core";
+import { requireSession, unauthorized } from "@referralpass/protocol";
 
 export async function POST(req: Request) {
-  const s = await requireRole();
-  if (!s) return unauthorized();
+  if (!requireSession(req, auth, SESSION_ROLES)) return unauthorized();
   try {
     const { id, consentRef, report } = (await req.json()) as {
       id?: string;

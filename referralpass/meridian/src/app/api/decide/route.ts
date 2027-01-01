@@ -1,10 +1,10 @@
-import { requireRole, unauthorized } from "@/lib/auth";
+import { auth, SESSION_ROLES } from "@/lib/auth";
 import { decide } from "@/lib/core";
+import { requireSession, unauthorized } from "@referralpass/protocol";
 
 // Clinician decisions only: accept, reject, ask, revoke, arrive, handover.
 export async function POST(req: Request) {
-  const s = await requireRole(["clinician", "admin"]);
-  if (!s) return unauthorized();
+  if (!requireSession(req, auth, SESSION_ROLES)) return unauthorized();
   try {
     const { id, action, clinician, reason, specialistConfirmed } = (await req.json()) as {
       id?: string;

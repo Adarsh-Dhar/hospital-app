@@ -1,8 +1,4 @@
-import { NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
+import { handleLogout } from "@referralpass/protocol";
 
-export async function POST() {
-  const res = NextResponse.json({ ok: true });
-  res.cookies.set(auth.cookieName, "", { httpOnly: true, path: "/", maxAge: 0 });
-  return res;
-}
+export const POST = () => handleLogout(auth);

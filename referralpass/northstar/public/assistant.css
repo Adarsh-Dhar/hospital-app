@@ -33,6 +33,39 @@
 .dark #agent-app .ns-w-choice:disabled:hover { background: #16233c; }
 .dark #agent-app .ns-consent { background: #3a2f14; }
 
+/* The runtime hardcodes light surfaces in a few widgets; remap them to the
+   dark panel/message colors. */
+.dark #agent-app .ns-anode,
+.dark #agent-app .ns-tbox,
+.dark #agent-app .ns-widget,
+.dark #agent-app .ns-modal-card {
+  background: var(--ns-panelbg);
+  color: var(--ns-fg);
+}
+.dark #agent-app .ns-tbox.active {
+  background: color-mix(in srgb, var(--ns-primary) 10%, var(--ns-panelbg));
+}
+.dark #agent-app .ns-tbox.leaf { background: var(--ns-panelbg); }
+.dark #agent-app .ns-w-choice { background: var(--ns-msgbg); color: var(--ns-fg); }
+.dark #agent-app .ns-w-choice:hover:not(:disabled) { background: var(--ns-panelbg); }
+.dark #agent-app .ns-mact,
+.dark #agent-app .ns-modal-card pre { background: var(--ns-msgbg); }
+.dark #agent-app .ns-consent-req { color: var(--ns-muted); }
+.dark #agent-app .ns-consent-actions button.ghost { color: #fbbf24; }
+.dark #agent-app .ns-consent-done { color: #4ade80; }
+.dark #agent-app .ns-linker {
+  background: color-mix(in srgb, #38bdf8 12%, var(--ns-panelbg));
+  border-color: #075985;
+}
+.dark #agent-app .ns-pill { background: #1f2f4d; color: #cbd5e1; }
+.dark #agent-app .ns-hint.warn { color: #fbbf24; }
+.dark #agent-app input:not([type="checkbox"]):not([type="radio"]),
+.dark #agent-app select,
+.dark #agent-app textarea {
+  color: var(--ns-fg);
+  background: var(--ns-panelbg);
+}
+
 .assistant-panels {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 240px;
