@@ -1,0 +1,4 @@
+# Third-party agentic-web runtime, copied unchanged from the challenge — exclude
+# from GitHub language stats so they reflect the app code.
+referralpass/*/public/runtime/** linguist-vendored
+referralpass/*/public/bridge/** linguist-vendored
