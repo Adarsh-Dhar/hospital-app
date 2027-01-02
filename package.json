@@ -1,0 +1,9 @@
+{
+  "name": "hospital-app",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "start": "pnpm --dir referralpass start",
+    "dev": "pnpm --dir referralpass dev"
+  }
+}

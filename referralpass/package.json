@@ -3,8 +3,9 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
-    "dev": "node scripts/start-all.js",
-    "test": "node test.js",
+    "dev": "docker compose up -d && pnpm --dir network dev",
+    "start": "docker compose up -d && pnpm --dir network dev",
+    "test": "node --env-file-if-exists=.env test-network.js",
     "test:network": "node --env-file-if-exists=.env test-network.js",
     "test:concurrent": "node --env-file-if-exists=.env test-concurrent.js",
     "test:calendar": "node --env-file-if-exists=.env test-calendar.js",

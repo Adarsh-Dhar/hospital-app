@@ -5,7 +5,7 @@
 //   node scripts/test-cleanup.mjs --run <id> limit to one TEST_RUN_ID
 //
 // Only organisations flagged is_synthetic are ever touched; permanent demo
-// hospitals (Northstar, Meridian, …) and production orgs are never candidates.
+// hospitals and production orgs are never candidates.
 // Postgres is used when DATABASE_URL is set; otherwise the JSON/SQLite dev
 // stores under DATA_DIR are cleaned instead.
 import fs from "node:fs";

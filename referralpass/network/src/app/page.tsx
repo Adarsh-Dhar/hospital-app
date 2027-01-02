@@ -8,7 +8,8 @@ export default function Page() {
 
   return (
     <main>
-      <h1>ReferralPass Network</h1>
+      <h1>ReferralPass</h1>
+      <p>Connect your hospital to the open transfer network.</p>
       {!orgs ? (
         <p>
           <SignInButton onDone={reload} />
@@ -17,6 +18,7 @@ export default function Page() {
         <>
           <p>
             <Link href="/register">Register a hospital</Link> ·{" "}
+            <Link href="/invite">Accept an invitation</Link> ·{" "}
             <Link href="/admin/verification">Verification console</Link>
           </p>
           <h2>Your hospitals</h2>

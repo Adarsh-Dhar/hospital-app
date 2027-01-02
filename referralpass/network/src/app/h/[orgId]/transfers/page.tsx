@@ -3,6 +3,7 @@
 import { useParams } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import { api, SignInButton, useOrgs } from "@/components/auth";
+import Assistant from "@/components/Assistant";
 import { HospitalNav } from "@/components/nav";
 import { BED_CATEGORIES } from "@referralpass/protocol/vocab";
 
@@ -279,6 +280,8 @@ export default function TransfersPage() {
           {view.transfers.length === 0 && <tr><td colSpan={8}>No incoming referrals</td></tr>}
         </tbody>
       </table>
+
+      <Assistant orgId={orgId} />
     </main>
   );
 }

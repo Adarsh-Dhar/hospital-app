@@ -1,9 +1,6 @@
 packages:
   - "packages/*"
-  - "northstar"
-  - "meridian"
   - "network"
-  - "console"
 
 fetchTimeout: 600000
 fetchRetries: 5
