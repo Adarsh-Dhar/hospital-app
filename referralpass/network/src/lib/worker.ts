@@ -4,7 +4,7 @@
 // Started lazily by hospital(); the global guard survives Next.js hot reloads.
 // Each org's retry runs under the same agent-state lock as API mutations so
 // a worker in one process cannot overwrite a newer ledger held by another.
-import { withAgentLock } from "./agents";
+import { hospital, withAgentLock } from "./agents";
 import { dbEnabled, lockPool } from "./db";
 import { orgs } from "./store";
 
@@ -42,16 +42,18 @@ export function ensureWorker() {
       try {
         for (const org of Object.values(await orgs())) {
           if (org.status !== "verified" && org.status !== "pending_verification") continue;
-          // Lock per transfer, not per sweep: one unreachable peer costs a
-          // single ask timeout instead of holding the hospital's agent-state
-          // lock — and its Postgres advisory lock — for the whole retry loop.
+          // Lock per transfer, not per sweep: retryOne runs each exchange as
+          // prepare -> peer call -> apply, so the agent-state lock is never
+          // held across the peer HTTP request and one unreachable peer costs
+          // a single ask timeout instead of the whole retry loop.
           const ids = await withAgentLock(org.id, async h => h.refer.pendingRetryIds(), { allowPending: true })
             .catch((e: unknown) => {
               console.log(`[worker] ${org.id} pending scan failed:`, (e as Error).message);
               return [] as string[];
             });
           for (const id of ids) {
-            await withAgentLock(org.id, h => h.refer.retryOne(id), { allowPending: true })
+            await hospital(org.id, { allowPending: true })
+              .then(h => h.refer.retryOne(id))
               .catch((e: unknown) => console.log(`[worker] ${org.id}/${id} retry failed:`, (e as Error).message));
           }
         }

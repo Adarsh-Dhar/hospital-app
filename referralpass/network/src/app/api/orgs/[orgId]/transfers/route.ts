@@ -133,50 +133,50 @@ export const POST = route<{ orgId: string }>(async (req, { orgId }, body) => {
     const id = String(body.id ?? "");
     const s = await scopeStructure(orgId);
     const sendMs = memberships.filter(m => (SEND as readonly string[]).includes(m.role));
+    const h = await hospital(orgId, { allowPending: true });
 
-    // Every referral mutation runs under the per-org agent-state lock: the
-    // latest ledger is reloaded, the operation applied, and all persistence
-    // awaited before the response — across every app instance.
-    return withAgentLock(orgId, async h => {
-      if (action === "request") {
-        // Record which unit the patient is leaving from so unit-scoped staff
-        // only see their own referrals. Hospital-wide senders may name a unit;
-        // a sender scoped to exactly one unit defaults to it.
-        let fromNodeId: string | undefined;
-        const wanted = body.unitNodeId ? String(body.unitNodeId) : undefined;
-        if (wanted) {
-          if (!s || !sendMs.some(m => !m.nodeId || covers(s, m.nodeId!, wanted))) {
-            throw new Denied("outside your unit");
-          }
-          fromNodeId = wanted;
-        } else if (!sendMs.some(m => !m.nodeId)) {
-          const scoped = [...new Set(sendMs.map(m => m.nodeId).filter((x): x is string => !!x))];
-          if (scoped.length === 1) fromNodeId = scoped[0];
-          else throw new Denied("specify which unit the patient is leaving from");
+    // Referral mutations run as outbox exchanges: prepare and apply each
+    // peer message under the per-org agent-state lock, but the HTTP call
+    // itself happens between locked sections so simultaneous opposite-
+    // direction referrals cannot deadlock on each other's locks.
+    if (action === "request") {
+      // Record which unit the patient is leaving from so unit-scoped staff
+      // only see their own referrals. Hospital-wide senders may name a unit;
+      // a sender scoped to exactly one unit defaults to it.
+      let fromNodeId: string | undefined;
+      const wanted = body.unitNodeId ? String(body.unitNodeId) : undefined;
+      if (wanted) {
+        if (!s || !sendMs.some(m => !m.nodeId || covers(s, m.nodeId!, wanted))) {
+          throw new Denied("outside your unit");
         }
-        return h.refer.requestTransfer({
-          receiver: body.receiver,
-          patientRef: body.patientRef,
-          approvedBy: email,
-          service: body.service,
-          bed: body.bed,
-          urgency: body.urgency,
-          consentRef: body.consentRef,
-          report: body.report,
-          requires: Array.isArray(body.requires) ? body.requires.map(String) : undefined,
-          window: body.window,
-          fromNodeId,
-        });
+        fromNodeId = wanted;
+      } else if (!sendMs.some(m => !m.nodeId)) {
+        const scoped = [...new Set(sendMs.map(m => m.nodeId).filter((x): x is string => !!x))];
+        if (scoped.length === 1) fromNodeId = scoped[0];
+        else throw new Denied("specify which unit the patient is leaving from");
       }
+      return h.refer.requestTransfer({
+        receiver: body.receiver,
+        patientRef: body.patientRef,
+        approvedBy: email,
+        service: body.service,
+        bed: body.bed,
+        urgency: body.urgency,
+        consentRef: body.consentRef,
+        report: body.report,
+        requires: Array.isArray(body.requires) ? body.requires.map(String) : undefined,
+        window: body.window,
+        fromNodeId,
+      });
+    }
 
-      // Updates to an existing referral are limited to its source unit.
-      const t = h.refer.getTransfer(id);
-      if (!outgoingVisible(t, sendMs, s)) throw new Denied("outside your unit");
-      if (action === "info") return h.refer.sendInfo(id, String(body.consentRef ?? ""), String(body.report ?? ""));
-      if (action === "eta") return h.refer.sendEta(id, Number(body.etaMinutes));
-      if (action === "cancel") return h.refer.cancelTransfer(id, String(body.reason ?? ""));
-      return h.refer.depart(id, Number(body.etaMinutes));
-    }, { allowPending: true });
+    // Updates to an existing referral are limited to its source unit.
+    const t = h.refer.getTransfer(id);
+    if (!outgoingVisible(t, sendMs, s)) throw new Denied("outside your unit");
+    if (action === "info") return h.refer.sendInfo(id, String(body.consentRef ?? ""), String(body.report ?? ""));
+    if (action === "eta") return h.refer.sendEta(id, Number(body.etaMinutes));
+    if (action === "cancel") return h.refer.cancelTransfer(id, String(body.reason ?? ""));
+    return h.refer.depart(id, Number(body.etaMinutes));
   }
 
   // Incoming referral decisions (this hospital is the receiver). Recording

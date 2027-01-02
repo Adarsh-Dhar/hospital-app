@@ -48,7 +48,10 @@ The `network/` app (:4003) onboards many hospitals. Its organisation registry,
 structure drafts/versions, bed status and invitations live in Postgres when
 `DATABASE_URL` is set (`network/.env`), and fall back to JSON files under
 `network/data/` otherwise. Per-hospital transfer state (the signed `/a2a`
-ledger) still lives in `data/orgs/<orgId>/state.json`.
+ledger, audit chain and replay nonces) is mirrored into the `agent_states`,
+`transfers`, `audit`, `transfer_events`, `transfer_participants`, `nonces`
+and `message_inbox` tables when `DATABASE_URL` is set; `state.json` under
+`data/orgs/<orgId>/` remains the fallback and the one-time migration source.
 
 Local Postgres via Docker:
 

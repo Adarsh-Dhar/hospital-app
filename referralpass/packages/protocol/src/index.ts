@@ -64,8 +64,8 @@ export interface AgentContext {
   flush(): Promise<void>;
   log(event: string, detail?: Json): void;
   intact(): boolean;
-  sign(to: string, type: string, body: Json, re?: string): SignedMessage;
-  verify(msg: SignedMessage, peers: string | string[]): Promise<SignedMessage>;
+  sign(to: string, type: string, body: Json, re?: string, flags?: { quiet?: boolean }): SignedMessage;
+  verify(msg: SignedMessage, peers: string | string[], flags?: { quiet?: boolean }): Promise<SignedMessage>;
   getJSON<T = unknown>(url: string, init?: RequestInit & { timeoutMs?: number }): Promise<T>;
 }
 
@@ -90,7 +90,7 @@ export interface CreateAgentOptions {
   env?: NodeJS.ProcessEnv;
 }
 
-const QUASI = new Set(["transfer.status", "transfer.state"]);
+export const QUASI = new Set(["transfer.status", "transfer.state"]);
 
 function messageBytes(m: Omit<SignedMessage, "sig">): Buffer {
   return Buffer.from(JSON.stringify([m.from, m.to, m.type, m.body, m.at, m.nonce, m.re]));
@@ -130,6 +130,12 @@ export function createAgent(opts: CreateAgentOptions): AgentContext {
   // A rejected write never blocks later saves: each promise settles on its
   // own and flush() reports the first failure after everything has drained.
   const pending = new Set<Promise<void>>();
+  // Rejected writes are remembered here until a flush() reports them: a save
+  // can settle — and leave `pending` — before flush() ever runs, and its
+  // failure must still fail the next flush rather than be acknowledged as
+  // durable. Each flush() reports one outstanding failure (shift), so every
+  // recorded failure is surfaced exactly once.
+  const failedWrites: unknown[] = [];
   const save = () => {
     if (opts.onSave) {
       // Snapshot: the write may execute after later mutations, so it must
@@ -142,8 +148,13 @@ export function createAgent(opts: CreateAgentOptions): AgentContext {
         p = Promise.reject(e);
       }
       pending.add(p);
-      const done = () => pending.delete(p);
-      p.then(done, done);
+      p.then(
+        () => pending.delete(p),
+        (e: unknown) => {
+          pending.delete(p);
+          failedWrites.push(e);
+        },
+      );
       // Errors are reported through flush(); keep the rejection handled so a
       // save outside a flush()ing request cannot crash the process.
       p.catch(() => {});
@@ -152,13 +163,11 @@ export function createAgent(opts: CreateAgentOptions): AgentContext {
     }
   };
   const flush = async () => {
-    const errors: unknown[] = [];
     for (;;) {
       if (!pending.size) break;
-      const results = await Promise.allSettled([...pending]);
-      for (const r of results) if (r.status === "rejected") errors.push(r.reason);
+      await Promise.allSettled([...pending]);
     }
-    if (errors.length) throw errors[0];
+    if (failedWrites.length) throw failedWrites.shift();
   };
   // Canonical JSON for hashing: Postgres jsonb (agent_states.state) does not
   // preserve object key order, so a plain JSON.stringify of `detail` would
@@ -193,10 +202,12 @@ export function createAgent(opts: CreateAgentOptions): AgentContext {
       (e.hash === hash(e) || e.hash === hashLegacy(e)) &&
       e.prev === (i ? state.audit[i - 1].hash : ""));
 
-  const sign = (to: string, type: string, body: Json, re = ""): SignedMessage => {
+  const sign = (to: string, type: string, body: Json, re = "", flags?: { quiet?: boolean }): SignedMessage => {
     const m = { from: url, to, type, body, at: Date.now(), nonce: crypto.randomUUID(), re };
     const sig = crypto.sign(null, messageBytes(m), key).toString("base64");
-    if (!QUASI.has(type)) log("message.sent", { id: body.id, type, body });
+    // quiet: the caller runs outside the agent-state lock (outbound peer
+    // call) and records the audit entry itself once the reply is applied.
+    if (!flags?.quiet && !QUASI.has(type)) log("message.sent", { id: body.id, type, body });
     return { ...m, sig };
   };
 
@@ -211,7 +222,7 @@ export function createAgent(opts: CreateAgentOptions): AgentContext {
     peerKeys.set(peer, { publicKey: man.publicKey, at: Date.now() });
     return man.publicKey;
   };
-  const verify = async (msg: SignedMessage, peers: string | string[]): Promise<SignedMessage> => {
+  const verify = async (msg: SignedMessage, peers: string | string[], flags?: { quiet?: boolean }): Promise<SignedMessage> => {
     const peer = [peers].flat().find(p => p === msg.from);
     if (!peer || msg.to !== url) throw new Error("untrusted sender or wrong recipient");
     const peerPub = await peerKey(peer);
@@ -220,7 +231,7 @@ export function createAgent(opts: CreateAgentOptions): AgentContext {
     if (!ok) throw new Error("bad signature");
     if (Math.abs(Date.now() - msg.at) > 60000) throw new Error("message too old");
     opts.onMessage?.(msg);
-    if (!QUASI.has(msg.type)) log("message.verified", { id: msg.body.id, type: msg.type });
+    if (!flags?.quiet && !QUASI.has(msg.type)) log("message.verified", { id: msg.body.id, type: msg.type });
     return msg;
   };
 

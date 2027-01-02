@@ -23,7 +23,12 @@ type Hospital = {
   refer: ReturnType<typeof createReferrer>;
 };
 
-const g = globalThis as { __hospitals?: Map<string, Hospital> };
+// The cache stores the build PROMISE, not the finished Hospital: two
+// concurrent hospital() calls for a new org must share one agent. Caching
+// the object only after the async build would let both callers miss, each
+// construct its own agent/state, and the loser's stale snapshots would keep
+// overwriting agent_states — a lost-update regression no lock can prevent.
+const g = globalThis as { __hospitals?: Map<string, Promise<Hospital>> };
 const cache = (g.__hospitals ??= new Map());
 
 // Partner manifests are fetched live so service/bed changes propagate without
@@ -64,46 +69,60 @@ export async function hospital(orgId: string, opts: { allowPending?: boolean } =
     throw new Error("hospital is not verified");
   }
   ensureWorker();
-  let h = cache.get(orgId);
-  if (!h) {
-    // With Postgres configured the transfer ledger/audit/nonces live there;
-    // state.json remains the fallback for DATABASE_URL-less development.
-    const persisted = dbEnabled() ? await loadAgentState(orgId) : null;
-    const agent = createAgent({
-      dir: process.cwd(),
-      name: org.name,
-      port: 4003,
-      state: persisted ?? undefined,
-      onSave: dbEnabled() ? (s) => persistAgentState(orgId, s) : undefined,
-      onMessage: dbEnabled()
-        ? (m) => recordInboxMessage(orgId, m.nonce, String(m.body?.id ?? ""), m.type)
-        : undefined,
-      env: {
-        ...process.env,
-        PUBLIC_URL: orgUrl(org.id),
-        DATA_DIR: path.join(DATA, "orgs", org.id),
-        PRIVATE_KEY_PEM: "",
-      },
-      manifest: { role: "referrer+receiver", protocol: "referralpass/0.1", schemaVersion: PROTOCOL_SCHEMA_VERSION },
+  let p = cache.get(orgId);
+  if (!p) {
+    p = (async (): Promise<Hospital> => {
+      // With Postgres configured the transfer ledger/audit/nonces live there;
+      // state.json remains the fallback for DATABASE_URL-less development.
+      const persisted = dbEnabled() ? await loadAgentState(orgId) : null;
+      const agent = createAgent({
+        dir: process.cwd(),
+        name: org.name,
+        port: 4003,
+        state: persisted ?? undefined,
+        onSave: dbEnabled() ? (s) => persistAgentState(orgId, s) : undefined,
+        onMessage: dbEnabled()
+          ? (m) => recordInboxMessage(orgId, m.nonce, String(m.body?.id ?? ""), m.type)
+          : undefined,
+        env: {
+          ...process.env,
+          PUBLIC_URL: orgUrl(org.id),
+          DATA_DIR: path.join(DATA, "orgs", org.id),
+          PRIVATE_KEY_PEM: "",
+        },
+        manifest: { role: "referrer+receiver", protocol: "referralpass/0.1", schemaVersion: PROTOCOL_SCHEMA_VERSION },
+      });
+      const receive = createReceiver(agent, {
+        provider: bedCapacity(agent, orgId),
+        services: () => getOrg(orgId).then(o => o.services),
+        peers: () => getOrg(orgId).then(o => o.partners),
+        readOnly: () => getOrg(orgId).then(o => o.status === "suspended"),
+        acceptingRequests: () => getOrg(orgId).then(o => o.status === "verified"),
+      });
+      // Outbox locking: the referrer prepares and applies each outbound
+      // exchange under the per-org agent-state lock, but the peer HTTP call
+      // between those steps runs unlocked. Holding the lock across the call
+      // deadlocks when two hospitals refer to each other simultaneously.
+      const refer = createReferrer(agent, {
+        receivers: () => partnerReceivers(orgId),
+        locked: <T,>(fn: () => T | Promise<T>) => withAgentLock(orgId, async () => fn(), { allowPending: true }),
+      });
+      const h: Hospital = { agent, receive, refer };
+      // Record the signing identity reference (public half only; private key
+      // material stays in key.pem / PRIVATE_KEY_PEM, never in the database).
+      if (dbEnabled()) {
+        void putAgentKey({ keyId: "ed25519-1", kind: "signing", publicKey: agent.publicKey }, orgId)
+          .catch(e => console.error(`[agent-key] ${orgId}:`, (e as Error).message));
+      }
+      return h;
+    })();
+    cache.set(orgId, p);
+    // A failed build must not poison the cache for later requests.
+    p.catch(() => {
+      if (cache.get(orgId) === p) cache.delete(orgId);
     });
-    const receive = createReceiver(agent, {
-      provider: bedCapacity(agent, orgId),
-      services: () => getOrg(orgId).then(o => o.services),
-      peers: () => getOrg(orgId).then(o => o.partners),
-      readOnly: () => getOrg(orgId).then(o => o.status === "suspended"),
-      acceptingRequests: () => getOrg(orgId).then(o => o.status === "verified"),
-    });
-    const refer = createReferrer(agent, { receivers: () => partnerReceivers(orgId) });
-    h = { agent, receive, refer };
-    cache.set(orgId, h);
-    // Record the signing identity reference (public half only; private key
-    // material stays in key.pem / PRIVATE_KEY_PEM, never in the database).
-    if (dbEnabled()) {
-      void putAgentKey({ keyId: "ed25519-1", kind: "signing", publicKey: agent.publicKey }, orgId)
-        .catch(e => console.error(`[agent-key] ${orgId}:`, (e as Error).message));
-    }
   }
-  return h;
+  return p;
 }
 
 // Per-service capability codes a partner may require: the union of bed
