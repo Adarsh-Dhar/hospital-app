@@ -160,6 +160,7 @@ export const POST = route<{ orgId: string }>(async (req, { orgId }, body) => {
         urgency: body.urgency,
         consentRef: body.consentRef,
         report: body.report,
+        requires: Array.isArray(body.requires) ? body.requires.map(String) : undefined,
         fromNodeId,
       });
     }

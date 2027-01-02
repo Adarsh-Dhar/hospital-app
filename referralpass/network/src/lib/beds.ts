@@ -1,35 +1,58 @@
 // Bed-level capacity for the network app: implements the protocol's
-// CapacityProvider on top of each hospital's published structure. Bed status
-// is live data (confirmed by staff, per unit) and survives republishing.
+// CapacityProvider on top of each hospital's published structure. Feasibility
+// comes from assess() — configured, confirmed and unheld only — and accepts
+// commit holds transactionally in the v2 store.
 import type { AgentContext } from "@referralpass/protocol";
 import type { CapacityProvider, CapacityState, Destination, Transfer } from "@referralpass/protocol/receiver";
-import { storeFor, published } from "./structure-store";
+import { assess, type Assessment } from "./assess";
+import {
+  heldBedIds,
+  holds,
+  releaseHolds,
+  reserveHolds,
+  resourceStates,
+  setResourceState,
+} from "./v2db";
 import {
   bedsUnder,
   nodePath,
   pathOf,
   servicesAt,
 } from "./structure";
-import type { Bed, BedStatus, Structure } from "./structure-types";
+import { storeFor, published } from "./structure-store";
+import type { BedStatus, Structure } from "./structure-types";
 
 const STALE = Number(process.env.BED_STALE_MS || 4 * 3600e3);
+const HOLD_MS = Number(process.env.BED_HOLD_MS || 7 * 24 * 3600e3);
 const ACTIVE_HOLD = ["accepted", "en_route"];
 
-const live = async (orgId: string) => {
-  const store = storeFor(orgId);
-  return { store, data: await store.load(), structure: await published(store) };
-};
-
-function isFresh(st: BedStatus | undefined): boolean {
-  return !!st && st.status !== "unknown" && Date.now() - st.updatedAt <= STALE;
-}
+const isFresh = (updatedAt: number | undefined) =>
+  !!updatedAt && Date.now() - updatedAt <= STALE;
 
 // A node counts only while it and every ancestor are active.
 function activePath(s: Structure, nodeId: string): boolean {
   return nodePath(s, nodeId).every(n => n.active);
 }
 
-function heldBedIds(agent: AgentContext): Set<string> {
+// Holds are the authority, but transfers accepted before holds existed (or
+// whose release was missed) still count via the legacy derivation. Reconcile
+// drops hold rows whose transfer is no longer holding.
+async function reconcile(orgId: string, agent: AgentContext): Promise<void> {
+  const live = new Set<string>();
+  for (const t of Object.values(agent.state.transfers) as Transfer[]) {
+    if (t.direction === "out") continue;
+    const status =
+      t.status === "accepted" && Date.now() > Number((t.receipt as { validUntil?: number } | undefined)?.validUntil)
+        ? "expired"
+        : t.status;
+    if (ACTIVE_HOLD.includes(String(status))) live.add(t.id);
+  }
+  const active = await holds(orgId);
+  const stale = new Set(active.filter(h => !live.has(h.transferId)).map(h => h.transferId));
+  for (const id of stale) await releaseHolds(orgId, id);
+}
+
+function legacyHeldBedIds(agent: AgentContext): Set<string> {
   const out = new Set<string>();
   for (const t of Object.values(agent.state.transfers) as Transfer[]) {
     if (t.direction === "out") continue;
@@ -42,81 +65,84 @@ function heldBedIds(agent: AgentContext): Set<string> {
   return out;
 }
 
-interface Candidate {
-  bed: Bed;
-  type: { id: string; label: string; category: string };
-  nodeId: string;
-  path: string[];
-}
-
-// Beds that could serve a (bed category, service) request at all.
-function candidates(s: Structure, bedCategory: string, service: string): Candidate[] {
-  const out: Candidate[] = [];
-  for (const bed of s.beds) {
-    if (!bed.active) continue;
-    const type = s.bedTypes.find(t => t.id === bed.bedTypeId);
-    if (!type || type.category !== bedCategory) continue;
-    if (!activePath(s, bed.nodeId)) continue;
-    if (!servicesAt(s, bed.nodeId).includes(service)) continue;
-    out.push({ bed, type, nodeId: bed.nodeId, path: pathOf(s, bed.nodeId) });
-  }
-  return out;
-}
-
-function bedState(c: Candidate, data: Awaited<ReturnType<typeof live>>["data"], held: Set<string>) {
-  const st = data.bedStatus[c.bed.id];
-  const free = st?.status === "available" && !held.has(c.bed.id);
-  return { st, fresh: isFresh(st), free };
-}
+const assessFor = (orgId: string, t: { id?: string; service?: unknown; bed?: unknown; requires?: unknown }) =>
+  assess(orgId, {
+    service: String(t.service ?? ""),
+    bed: String(t.bed ?? ""),
+    requires: Array.isArray(t.requires) ? t.requires.map(String) : undefined,
+  }, Date.now(), { excludeTransferId: t.id });
 
 export function bedCapacity(agent: AgentContext, orgId: string): CapacityProvider {
-  const match = async (t: Pick<Transfer, "bed" | "service">): Promise<Candidate[]> => {
-    const { structure } = await live(orgId);
-    if (!structure) return [];
-    return candidates(structure, String(t.bed), String(t.service));
+  const stateOf = async (a: Assessment): Promise<CapacityState> => {
+    if (a.reasons.some(r => r.check === "structure" && !r.ok)) return "unknown";
+    if (a.verdict === "feasible") return "verified";
+    if (a.verdict === "unconfirmed") return "stale";
+    return "unavailable";
   };
 
   return {
     async accepts(bed, service) {
-      return (await match({ bed, service } as Transfer)).length > 0;
+      const a = await assess(orgId, { service: String(service), bed: String(bed) }, Date.now(), { structuralOnly: true });
+      return a.verdict !== "not_possible";
+    },
+
+    async explain(t) {
+      const a = await assessFor(orgId, t);
+      const fail = a.reasons.find(r => r.hard && !r.ok) ?? a.reasons.find(r => !r.ok);
+      return fail?.detail ?? "capacity is unconfirmed";
     },
 
     async state(t): Promise<CapacityState> {
-      const { data, structure } = await live(orgId);
-      if (!structure) return "unknown";
-      const cs = await match(t);
-      if (!cs.length) return "unknown";
-      const held = heldBedIds(agent);
-      held.delete(t.id); // re-accepting must not block on its own hold
-      const states = cs.map(c => bedState(c, data, held));
-      if (states.some(x => x.fresh && x.free)) return "verified";
-      if (states.some(x => !x.fresh)) return "stale";
-      return "unavailable";
+      await reconcile(orgId, agent);
+      return stateOf(await assessFor(orgId, t));
     },
 
     async reserve(t, choice) {
-      const { data, structure } = await live(orgId);
-      if (!structure) throw new Error("no published structure");
-      const held = heldBedIds(agent);
-      held.delete(t.id); // re-accepting the same transfer must not block itself
-      const cs = (await match(t)).filter(c => {
-        const x = bedState(c, data, held);
-        return x.fresh && x.free;
-      });
-      const pick = choice ? cs.find(c => c.bed.id === choice) : cs[0];
-      if (!pick) throw new Error("no free bed matches this request");
+      await reconcile(orgId, agent);
+      // Re-accepting replaces this transfer's previous holds.
+      await releaseHolds(orgId, t.id);
+      const a = await assessFor(orgId, t);
+      const pick = choice
+        ? a.options.find(o => o.bedId === choice)
+        : a.options[0];
+      if (!pick) {
+        const fail = a.reasons.find(r => r.hard && !r.ok) ?? a.reasons.find(r => !r.ok);
+        throw new Error(fail?.detail ?? "no free bed matches this request");
+      }
+      // Commit the bed and every required resource in one transaction.
+      const rstates = new Map((await resourceStates(orgId)).map(r => [r.resourceId, r]));
+      const structure = await published(storeFor(orgId));
+      const capacityOf = (refId: string): number => {
+        const r = structure?.resources.find(x => x.id === refId);
+        const mode = r?.mode ?? (["theatre", "imaging", "laboratory"].includes(r?.kind ?? "") ? "session" : "quantity");
+        if (mode === "quantity") return rstates.get(refId)?.usable ?? 0;
+        return ["open", "available", "usable"].includes(rstates.get(refId)?.status ?? "") ? 1 : 0;
+      };
+      await reserveHolds(
+        orgId,
+        t.id,
+        [
+          { kind: "bed", refId: pick.bedId, detail: pick.bedCode },
+          ...pick.resourceIds.map(id => ({ kind: "resource" as const, refId: id })),
+        ],
+        Date.now() + HOLD_MS,
+        capacityOf,
+      );
       const destination: Destination = {
-        version: structure.version,
+        version: structure?.version ?? 0,
         path: pick.path,
         nodeId: pick.nodeId,
-        bedId: pick.bed.id,
-        bedCode: pick.bed.code,
+        bedId: pick.bedId,
+        bedCode: pick.bedCode,
       };
-      return { ref: `BED-${pick.bed.code}-${Date.now()}`, destination };
+      return { ref: `BED-${pick.bedCode}-${Date.now()}`, destination };
     },
 
     async arrive(t) {
       if (!t.destination?.bedId) return;
+      // The bed hold becomes live occupancy; other resource holds stay until
+      // hand-over (a ventilator is still in use after the patient arrives).
+      await releaseHolds(orgId, t.id, "bed");
       await storeFor(orgId).saveBeds([{
         bedId: t.destination.bedId,
         status: "occupied",
@@ -125,45 +151,87 @@ export function bedCapacity(agent: AgentContext, orgId: string): CapacityProvide
       }]);
     },
 
+    async release(t, event) {
+      // Beds free at arrival (occupied status takes over); everything frees
+      // at hand-over, cancel and revoke.
+      await releaseHolds(orgId, t.id, event === "arrived" ? "bed" : undefined);
+    },
+
     async matchUnits(t) {
-      return [...new Set((await match(t)).map(c => c.nodeId))];
+      const a = await assessFor(orgId, t);
+      const units = [...new Set(a.options.map(o => o.nodeId))];
+      if (units.length) return units;
+      // Fall back to structural candidates so staff still see where the
+      // request could go even while every bed is busy.
+      const s = await published(storeFor(orgId));
+      if (!s) return [];
+      const service = String(t.service ?? "");
+      const bedCat = String(t.bed ?? "");
+      const out = new Set<string>();
+      for (const b of s.beds) {
+        if (!b.active || !activePath(s, b.nodeId)) continue;
+        const type = s.bedTypes.find(x => x.id === b.bedTypeId);
+        if (!type || type.category !== bedCat) continue;
+        if (servicesAt(s, b.nodeId).includes(service)) out.add(b.nodeId);
+      }
+      return [...out];
     },
 
     async summary() {
-      const { data, structure } = await live(orgId);
-      if (!structure) return { beds: [], published: false };
-      const held = heldBedIds(agent);
+      await reconcile(orgId, agent);
+      const store = storeFor(orgId);
+      const data = await store.load();
+      const s = await published(store);
+      if (!s) return { beds: [], published: false };
+      const [heldRows, rstates, legacy] = await Promise.all([
+        heldBedIds(orgId),
+        resourceStates(orgId),
+        Promise.resolve(legacyHeldBedIds(agent)),
+      ]);
+      const held = new Set([...heldRows, ...legacy]);
+      const stateByResource = new Map(rstates.map(r => [r.resourceId, r]));
       return {
         published: true,
-        version: structure.version,
-        beds: structure.beds
+        version: s.version,
+        beds: s.beds
           .filter(b => b.active)
           .map(b => {
-            const type = structure.bedTypes.find(t => t.id === b.bedTypeId);
-            const x = bedState({ bed: b, type: type!, nodeId: b.nodeId, path: [] }, data, held);
+            const type = s.bedTypes.find(t => t.id === b.bedTypeId);
+            const st = data.bedStatus[b.id];
             return {
               id: b.id,
               code: b.code,
               category: type?.category,
               label: type?.label,
+              capabilities: b.capabilities ?? [],
               nodeId: b.nodeId,
-              path: pathOf(structure, b.nodeId),
-              status: x.st?.status ?? "unknown",
-              fresh: x.fresh,
+              path: pathOf(s, b.nodeId),
+              status: st?.status ?? "unknown",
+              fresh: isFresh(st?.updatedAt),
               held: held.has(b.id),
-              free: x.free,
+              free: st?.status === "available" && !held.has(b.id),
             };
           }),
-        resources: (structure.resources ?? [])
-          .filter(r => r.active && activePath(structure, r.nodeId))
-          .map(r => ({
-            id: r.id,
-            kind: r.kind,
-            label: r.label,
-            capacity: r.capacity,
-            nodeId: r.nodeId,
-            path: pathOf(structure, r.nodeId),
-          })),
+        resources: (s.resources ?? [])
+          .filter(r => r.active && activePath(s, r.nodeId))
+          .map(r => {
+            const st = stateByResource.get(r.id);
+            return {
+              id: r.id,
+              kind: r.kind,
+              type: r.type ?? r.kind,
+              mode: r.mode,
+              label: r.label,
+              capacity: r.capacity,
+              quantity: r.quantity,
+              capabilities: r.capabilities ?? [],
+              nodeId: r.nodeId,
+              path: pathOf(s, r.nodeId),
+              status: st?.status ?? "unknown",
+              usable: st?.usable,
+              fresh: isFresh(st?.updatedAt),
+            };
+          }),
       };
     },
   };
@@ -173,27 +241,29 @@ export function bedCapacity(agent: AgentContext, orgId: string): CapacityProvide
 // Staff-facing bed operations used by the API routes.
 
 export async function listBeds(orgId: string) {
-  const { data, structure } = await live(orgId);
-  if (!structure) return { published: false, beds: [] as unknown[] };
-  // Holds need the live agent; routes that show holds use the provider summary.
-  const held = new Set<string>();
+  const store = storeFor(orgId);
+  const data = await store.load();
+  const s = await published(store);
+  if (!s) return { published: false, beds: [] as unknown[] };
+  const held = await heldBedIds(orgId);
   return {
     published: true,
-    version: structure.version,
-    beds: structure.beds
+    version: s.version,
+    beds: s.beds
       .filter(b => b.active)
       .map(b => {
-        const type = structure.bedTypes.find(t => t.id === b.bedTypeId);
+        const type = s.bedTypes.find(t => t.id === b.bedTypeId);
         const st = data.bedStatus[b.id];
         return {
           id: b.id,
           code: b.code,
           category: type?.category,
           label: type?.label,
+          capabilities: b.capabilities ?? [],
           nodeId: b.nodeId,
-          path: pathOf(structure, b.nodeId),
+          path: pathOf(s, b.nodeId),
           status: st?.status ?? "unknown",
-          fresh: isFresh(st),
+          fresh: isFresh(st?.updatedAt),
           held: held.has(b.id),
           free: st?.status === "available" && !held.has(b.id),
         };
@@ -209,6 +279,23 @@ export async function setBedStatus(orgId: string, bedId: string, status: string,
   const s = await published(store);
   if (!s || !s.beds.some(b => b.id === bedId && b.active)) throw new Error("unknown bed");
   await store.saveBeds([{ bedId, status: status as BedStatus["status"], updatedAt: Date.now(), updatedBy: by }]);
+  return { ok: true };
+}
+
+// Live state for a non-bed resource (theatre open/closed, ventilator count).
+export async function setResourceLive(
+  orgId: string,
+  resourceId: string,
+  status: string,
+  usable: number | undefined,
+  by: string,
+) {
+  const s = await published(storeFor(orgId));
+  const r = s?.resources.find(x => x.id === resourceId && x.active);
+  if (!s || !r) throw new Error("unknown resource");
+  const allowed = ["unknown", "open", "closed", "maintenance", "available", "occupied", "usable"];
+  if (!allowed.includes(status)) throw new Error(`invalid resource status — use one of: ${allowed.join(", ")}`);
+  await setResourceState(orgId, resourceId, status, usable, by);
   return { ok: true };
 }
 
@@ -230,12 +317,6 @@ export async function confirmUnit(orgId: string, nodeId: string, by: string) {
     })),
   );
   return { ok: true, confirmed: beds.length };
-}
-
-// Beds reserved by live incoming referrals — publish uses this to refuse
-// removing a bed someone is being sent to.
-export function heldBedIdsFor(agent: AgentContext): Set<string> {
-  return heldBedIds(agent);
 }
 
 // After publishing, make sure every bed has a fresh status entry so a new

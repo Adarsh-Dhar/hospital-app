@@ -44,3 +44,27 @@ export const RESOURCE_KINDS = [
   "other",
 ] as const;
 export type ResourceKind = (typeof RESOURCE_KINDS)[number];
+
+// How a resource is committed. occupancy = one patient until release;
+// session = a time slot; quantity = a countable number of units.
+export const RESOURCE_MODES = ["occupancy", "session", "quantity"] as const;
+export type ResourceMode = (typeof RESOURCE_MODES)[number];
+
+// Core capability codes. A bed or resource declares the codes it supports;
+// a referral may require a subset. Local (hospital-invented) capabilities map
+// to a core parent in the catalogue and can only satisfy requirements inside
+// the same hospital — they never travel to a partner.
+export const CAPABILITY_CODES = [
+  "ventilator",
+  "isolation_capable",
+  "bariatric",
+  "neonatal",
+  "negative_pressure",
+  "seizure_monitoring",
+  "trauma_ready",
+] as const;
+export type CapabilityCode = (typeof CAPABILITY_CODES)[number];
+
+// Protocol version of the capability manifest. Receivers declare this so a
+// referrer never sends `requires` to a hospital that would silently drop it.
+export const PROTOCOL_SCHEMA_VERSION = 2;

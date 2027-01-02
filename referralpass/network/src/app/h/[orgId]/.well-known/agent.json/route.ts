@@ -12,5 +12,7 @@ export const GET = route<{ orgId: string }>(async (_req, { orgId }) => {
     publicKey: agent.publicKey,
     services: cap.services,
     bedCategories: cap.bedCategories,
+    serviceCapabilities: cap.serviceCapabilities,
+    schemaVersion: cap.schemaVersion,
   };
 });

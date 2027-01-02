@@ -12,7 +12,7 @@ type T = {
   receipt?: { authorisedBy?: string; unit?: string; validUntil?: number };
   unit?: string; requestedAt?: number;
 };
-type Receiver = { name: string; url: string; services: string[]; bedCategories?: string[] };
+type Receiver = { name: string; url: string; services: string[]; bedCategories?: string[]; schemaVersion?: number; serviceCapabilities?: Record<string, string[]> };
 type View = {
   transfers: T[];
   outgoing: { transfers: T[] };
@@ -34,7 +34,7 @@ export default function TransfersPage() {
   const { orgs, reload } = useOrgs();
   const [view, setView] = useState<View | null>(null);
   const [error, setError] = useState("");
-  const [form, setForm] = useState({ receiver: "", patientRef: "", service: "", bed: "icu", urgency: "routine", consentRef: "", report: "", unitNodeId: "" });
+  const [form, setForm] = useState({ receiver: "", patientRef: "", service: "", bed: "icu", urgency: "routine", consentRef: "", report: "", unitNodeId: "", requires: "" });
   const [pick, setPick] = useState<{ id: string; mode: "accept" | "arrive" } | null>(null);
   const [bedChoice, setBedChoice] = useState("");
   const [specialistConfirmed, setSpecialistConfirmed] = useState(false);
@@ -91,7 +91,10 @@ export default function TransfersPage() {
       <form
         onSubmit={e => {
           e.preventDefault();
-          run({ action: "request", ...form, unitNodeId: form.unitNodeId || undefined });
+          run({
+            action: "request", ...form, unitNodeId: form.unitNodeId || undefined,
+            requires: form.requires.split(",").map(s => s.trim()).filter(Boolean),
+          });
         }}
         style={{ border: "1px solid #ccc", padding: "0.6rem", marginBottom: "1rem" }}
       >
@@ -130,6 +133,17 @@ export default function TransfersPage() {
         <p>
           consent ref <input value={form.consentRef} onChange={e => setForm({ ...form, consentRef: e.target.value })} />{" "}
           report <input value={form.report} onChange={e => setForm({ ...form, report: e.target.value })} />
+        </p>
+        <p>
+          requires (capabilities, comma-separated){" "}
+          <input value={form.requires} onChange={e => setForm({ ...form, requires: e.target.value })} placeholder="e.g. ventilator, isolation_capable" />{" "}
+          {target && form.requires.trim() && (
+            <small>
+              {(target.schemaVersion ?? 0) >= 2
+                ? `receiver supports capability checks; advertised for ${form.service || "service"}: ${(target.serviceCapabilities?.[form.service] ?? []).join(", ") || "none"}`
+                : "receiver cannot check capability requirements automatically"}
+            </small>
+          )}
         </p>
         <button disabled={!view.receivers.length}>Send referral</button>
         {!view.receivers.length && <span> — add a partner first</span>}

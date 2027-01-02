@@ -4,13 +4,15 @@ import { useParams } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import { api, SignInButton, useOrgs } from "@/components/auth";
 import { HospitalNav } from "@/components/nav";
-import { BED_CATEGORIES, RESOURCE_KINDS, SERVICE_CODES } from "@referralpass/protocol/vocab";
+import { BED_CATEGORIES, CAPABILITY_CODES, RESOURCE_KINDS, RESOURCE_MODES, SERVICE_CODES } from "@referralpass/protocol/vocab";
+import { OpsPanel } from "@/components/OpsPanel";
 
-type Node = { id: string; parentId: string | null; type: string; name: string; code?: string; serviceCodes: string[]; active: boolean; order: number };
+type Node = { id: string; parentId: string | null; type: string; name: string; displayLabel?: string; code?: string; serviceCodes: string[]; active: boolean; order: number };
 type BedType = { id: string; label: string; category: string };
-type Bed = { id: string; nodeId: string; code: string; bedTypeId: string; active: boolean };
-type Resource = { id: string; nodeId: string; kind: string; label: string; capacity: number; active: boolean };
-type Structure = { version: number; revision: number; nodes: Node[]; bedTypes: BedType[]; beds: Bed[]; resources?: Resource[] };
+type Bed = { id: string; nodeId: string; code: string; bedTypeId: string; capabilities?: string[]; active: boolean };
+type Resource = { id: string; nodeId: string; kind: string; label: string; capacity: number; active: boolean; mode?: string; type?: string; capabilities?: string[]; quantity?: number };
+type Offering = { id: string; nodeId: string; service: string; hours: unknown; needsTeam?: string; needsResources?: string[] };
+type Structure = { version: number; revision: number; nodes: Node[]; bedTypes: BedType[]; beds: Bed[]; resources?: Resource[]; offerings?: Offering[] };
 type Draft = {
   draft: Structure | null;
   revision: number;
@@ -92,6 +94,7 @@ export default function StructurePage() {
             bedsOf={bedsOf}
             typeLabel={typeLabel}
             bedTypes={draft.bedTypes}
+            offerings={draft.offerings ?? []}
             run={run}
             revision={revision}
           />
@@ -104,6 +107,9 @@ export default function StructurePage() {
 
       <h2>Resources</h2>
       <Resources orgId={orgId} nodes={draft?.nodes ?? []} resources={draft?.resources ?? []} run={run} revision={revision} />
+
+      <h2>Operations</h2>
+      <OpsPanel orgId={orgId} nodes={draft?.nodes ?? []} resources={draft?.resources ?? []} run={run} />
 
       <h2>Publish</h2>
       <button
@@ -130,6 +136,7 @@ function Tree(props: {
   bedsOf: (id: string) => Bed[];
   typeLabel: (id: string) => string;
   bedTypes: BedType[];
+  offerings: Offering[];
   run: (fn: () => Promise<unknown>) => void;
   revision: number;
 }) {
@@ -154,17 +161,18 @@ function NodeRow(props: {
   bedsOf: (id: string) => Bed[];
   typeLabel: (id: string) => string;
   bedTypes: BedType[];
+  offerings: Offering[];
   run: (fn: () => Promise<unknown>) => void;
   revision: number;
 }) {
-  const { orgId, node, allNodes, bedsOf, typeLabel, bedTypes, run, revision } = props;
+  const { orgId, node, allNodes, bedsOf, typeLabel, bedTypes, offerings, run, revision } = props;
   const [adding, setAdding] = useState(false);
   const [editing, setEditing] = useState(false);
-  const [form, setForm] = useState({ name: node.name, parentId: node.parentId ?? "", order: node.order, active: node.active, services: node.serviceCodes });
+  const [form, setForm] = useState({ name: node.name, displayLabel: node.displayLabel ?? "", parentId: node.parentId ?? "", order: node.order, active: node.active, services: node.serviceCodes });
   const [child, setChild] = useState({ type: childTypes(node.type)[0] ?? "", name: "", services: [] as string[] });
-  const [bedForm, setBedForm] = useState({ bedTypeId: bedTypes[0]?.id ?? "", codes: "", prefix: "", from: "", to: "", pad: "2" });
+  const [bedForm, setBedForm] = useState({ bedTypeId: bedTypes[0]?.id ?? "", codes: "", prefix: "", from: "", to: "", pad: "2", capabilities: [] as string[] });
   const [bedEdit, setBedEdit] = useState("");
-  const [bedDraft, setBedDraft] = useState({ code: "", bedTypeId: "", nodeId: "" });
+  const [bedDraft, setBedDraft] = useState({ code: "", bedTypeId: "", nodeId: "", capabilities: [] as string[] });
 
   const moveTargets = allNodes.filter(n => n.id !== node.id && LEVEL[n.type] < LEVEL[node.type]);
 
@@ -180,6 +188,7 @@ function NodeRow(props: {
         <div style={{ marginTop: "0.4rem" }}>
           <p>
             <input value={form.name} onChange={e => setForm({ ...form, name: e.target.value })} style={{ width: "12rem" }} />{" "}
+            <input placeholder="display label" value={form.displayLabel} onChange={e => setForm({ ...form, displayLabel: e.target.value })} style={{ width: "8rem" }} />{" "}
             <label>order <input type="number" value={form.order} onChange={e => setForm({ ...form, order: Number(e.target.value) })} style={{ width: "4rem" }} /></label>{" "}
             <label><input type="checkbox" checked={form.active} onChange={e => setForm({ ...form, active: e.target.checked })} /> active</label>
           </p>
@@ -210,7 +219,7 @@ function NodeRow(props: {
             onClick={() =>
               run(async () => {
                 await api(`/api/orgs/${orgId}/structure/nodes/${node.id}`, {
-                  name: form.name, order: form.order, active: form.active, serviceCodes: form.services,
+                  name: form.name, displayLabel: form.displayLabel, order: form.order, active: form.active, serviceCodes: form.services,
                   parentId: form.parentId || null, revision,
                 });
                 setEditing(false);
@@ -271,7 +280,7 @@ function NodeRow(props: {
               style={{ ...btn, fontSize: "0.8em" }}
               onClick={() => {
                 setBedEdit(bedEdit === b.id ? "" : b.id);
-                setBedDraft({ code: b.code, bedTypeId: b.bedTypeId, nodeId: b.nodeId });
+                setBedDraft({ code: b.code, bedTypeId: b.bedTypeId, nodeId: b.nodeId, capabilities: b.capabilities ?? [] });
               }}
             >
               edit
@@ -291,12 +300,27 @@ function NodeRow(props: {
                 <select value={bedDraft.nodeId} onChange={e => setBedDraft({ ...bedDraft, nodeId: e.target.value })}>
                   {allNodes.map(n => <option key={n.id} value={n.id}>{n.name} ({n.type})</option>)}
                 </select>{" "}
+                <span title="capabilities">
+                  {CAPABILITY_CODES.map(c => (
+                    <label key={c} style={{ marginRight: "0.3rem", fontSize: "0.8em" }}>
+                      <input
+                        type="checkbox"
+                        checked={bedDraft.capabilities.includes(c)}
+                        onChange={e =>
+                          setBedDraft({ ...bedDraft, capabilities: e.target.checked ? [...bedDraft.capabilities, c] : bedDraft.capabilities.filter(x => x !== c) })
+                        }
+                      />
+                      {c}
+                    </label>
+                  ))}
+                </span>{" "}
                 <button
                   style={{ fontSize: "0.8em" }}
                   onClick={() =>
                     run(async () => {
                       await api(`/api/orgs/${orgId}/structure/beds/${b.id}`, {
-                        code: bedDraft.code, bedTypeId: bedDraft.bedTypeId, nodeId: bedDraft.nodeId, revision,
+                        code: bedDraft.code, bedTypeId: bedDraft.bedTypeId, nodeId: bedDraft.nodeId,
+                        capabilities: bedDraft.capabilities, revision,
                       }, "PATCH");
                       setBedEdit("");
                     })
@@ -333,6 +357,7 @@ function NodeRow(props: {
                       from: bedForm.from ? Number(bedForm.from) : undefined,
                       to: bedForm.to ? Number(bedForm.to) : undefined,
                       pad: Number(bedForm.pad),
+                      capabilities: bedForm.capabilities,
                       revision,
                     });
                     setBedForm({ ...bedForm, codes: "", prefix: "", from: "", to: "" });
@@ -342,9 +367,112 @@ function NodeRow(props: {
                 Add beds
               </button>
             </p>
+            <p style={{ fontSize: "0.85em" }}>
+              capabilities:{" "}
+              {CAPABILITY_CODES.map(c => (
+                <label key={c} style={{ marginRight: "0.4rem" }}>
+                  <input
+                    type="checkbox"
+                    checked={bedForm.capabilities.includes(c)}
+                    onChange={e =>
+                      setBedForm({ ...bedForm, capabilities: e.target.checked ? [...bedForm.capabilities, c] : bedForm.capabilities.filter(x => x !== c) })
+                    }
+                  />
+                  {c}
+                </label>
+              ))}
+            </p>
           </details>
         )}
       </div>
+
+      <Offerings orgId={orgId} node={node} offerings={offerings.filter(o => o.nodeId === node.id)} run={run} revision={revision} />
+    </div>
+  );
+}
+
+// Service offerings on a node: the service plus the conditions the agent
+// verifies — opening hours, an on-call specialty and required resources.
+function Offerings(props: {
+  orgId: string;
+  node: Node;
+  offerings: Offering[];
+  run: (fn: () => Promise<unknown>) => void;
+  revision: number;
+}) {
+  const { orgId, node, offerings, run, revision } = props;
+  const [form, setForm] = useState({ service: SERVICE_CODES[0] as string, needsTeam: "", needsResources: "", hours: "always" as "always" | "custom" });
+  const [days, setDays] = useState<number[]>([1, 2, 3, 4, 5]);
+  const [open, setOpen] = useState("08:00");
+  const [close, setClose] = useState("18:00");
+
+  const toMinutes = (v: string) => {
+    const [h, m] = v.split(":").map(Number);
+    return h * 60 + (m || 0);
+  };
+
+  return (
+    <div style={{ marginTop: "0.3rem", fontSize: "0.9em" }}>
+      {offerings.map(o => (
+        <div key={o.id} style={{ marginBottom: "0.2rem" }}>
+          offering: <strong>{o.service}</strong>
+          {o.needsTeam ? ` · needs ${o.needsTeam} on call` : ""}
+          {o.needsResources?.length ? ` · needs ${o.needsResources.join(", ")}` : ""}
+          {" "}
+          <button style={{ fontSize: "0.8em" }} onClick={() => run(() => api(`/api/orgs/${orgId}/structure/offerings/${o.id}`, { revision }, "DELETE"))}>
+            remove
+          </button>
+        </div>
+      ))}
+      <details>
+        <summary style={{ cursor: "pointer" }}>+ service offering</summary>
+        <p>
+          <select value={form.service} onChange={e => setForm({ ...form, service: e.target.value })}>
+            {SERVICE_CODES.map(c => <option key={c} value={c}>{c}</option>)}
+          </select>{" "}
+          needs team <input value={form.needsTeam} onChange={e => setForm({ ...form, needsTeam: e.target.value })} style={{ width: "8rem" }} placeholder="specialty" />{" "}
+          needs resources <input value={form.needsResources} onChange={e => setForm({ ...form, needsResources: e.target.value })} style={{ width: "8rem" }} placeholder="codes" />{" "}
+          hours{" "}
+          <select value={form.hours} onChange={e => setForm({ ...form, hours: e.target.value as "always" | "custom" })}>
+            <option value="always">always</option>
+            <option value="custom">weekly window</option>
+          </select>
+        </p>
+        {form.hours === "custom" && (
+          <p>
+            {(["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"] as const).map((d, i) => (
+              <label key={d} style={{ marginRight: "0.3rem" }}>
+                <input
+                  type="checkbox"
+                  checked={days.includes(i)}
+                  onChange={e => setDays(e.target.checked ? [...days, i] : days.filter(x => x !== i))}
+                />
+                {d}
+              </label>
+            ))}{" "}
+            <input type="time" value={open} onChange={e => setOpen(e.target.value)} />–
+            <input type="time" value={close} onChange={e => setClose(e.target.value)} />
+          </p>
+        )}
+        <button
+          style={{ fontSize: "0.85em" }}
+          onClick={() =>
+            run(async () => {
+              await api(`/api/orgs/${orgId}/structure/offerings`, {
+                nodeId: node.id,
+                service: form.service,
+                needsTeam: form.needsTeam || undefined,
+                needsResources: form.needsResources.split(",").map(s => s.trim()).filter(Boolean),
+                hours: form.hours === "always" ? "always" : { days, open: toMinutes(open), close: toMinutes(close) },
+                revision,
+              });
+              setForm({ ...form, needsTeam: "", needsResources: "" });
+            })
+          }
+        >
+          Add offering
+        </button>
+      </details>
     </div>
   );
 }
@@ -423,9 +551,24 @@ function Resources(props: {
   revision: number;
 }) {
   const { orgId, nodes, resources, run, revision } = props;
-  const [form, setForm] = useState({ nodeId: "", kind: "theatre", label: "", capacity: "1" });
+  const [form, setForm] = useState({ nodeId: "", kind: "theatre", label: "", capacity: "1", mode: "", type: "", quantity: "", capabilities: [] as string[] });
   const [editId, setEditId] = useState("");
-  const [edit, setEdit] = useState({ nodeId: "", kind: "theatre", label: "", capacity: "1" });
+  const [edit, setEdit] = useState({ nodeId: "", kind: "theatre", label: "", capacity: "1", mode: "", type: "", quantity: "", capabilities: [] as string[] });
+
+  const capPicker = (value: string[], set: (v: string[]) => void) => (
+    <span style={{ fontSize: "0.85em" }}>
+      {CAPABILITY_CODES.map(c => (
+        <label key={c} style={{ marginRight: "0.3rem" }}>
+          <input
+            type="checkbox"
+            checked={value.includes(c)}
+            onChange={e => set(e.target.checked ? [...value, c] : value.filter(x => x !== c))}
+          />
+          {c}
+        </label>
+      ))}
+    </span>
+  );
 
   const pathOf = (nodeId: string): string => {
     const names: string[] = [];
@@ -446,12 +589,16 @@ function Resources(props: {
       <ul>
         {resources.map(r => (
           <li key={r.id}>
-            {r.label} <span style={{ color: "#666" }}>({r.kind}{r.capacity > 1 ? ` ×${r.capacity}` : ""}{r.active ? "" : ", inactive"})</span>{" "}
+            {r.label} <span style={{ color: "#666" }}>({r.kind}{r.mode ? `/${r.mode}` : ""}{r.capacity > 1 ? ` ×${r.capacity}` : ""}{r.active ? "" : ", inactive"})</span>{" "}
             <small>{pathOf(r.nodeId)}</small>{" "}
             <button
               onClick={() => {
                 setEditId(editId === r.id ? "" : r.id);
-                setEdit({ nodeId: r.nodeId, kind: r.kind, label: r.label, capacity: String(r.capacity) });
+                setEdit({
+                  nodeId: r.nodeId, kind: r.kind, label: r.label, capacity: String(r.capacity),
+                  mode: r.mode ?? "", type: r.type ?? "", quantity: r.quantity ? String(r.quantity) : "",
+                  capabilities: r.capabilities ?? [],
+                });
               }}
             >
               edit
@@ -471,11 +618,21 @@ function Resources(props: {
                   {nodeOptions}
                 </select>{" "}
                 capacity <input type="number" min={1} value={edit.capacity} onChange={e => setEdit({ ...edit, capacity: e.target.value })} style={{ width: "4rem" }} />{" "}
+                mode <select value={edit.mode} onChange={e => setEdit({ ...edit, mode: e.target.value })}>
+                  <option value="">default</option>
+                  {RESOURCE_MODES.map(m => <option key={m} value={m}>{m}</option>)}
+                </select>{" "}
+                type <input value={edit.type} onChange={e => setEdit({ ...edit, type: e.target.value })} style={{ width: "7rem" }} />{" "}
+                qty <input type="number" min={1} value={edit.quantity} onChange={e => setEdit({ ...edit, quantity: e.target.value })} style={{ width: "4rem" }} />{" "}
+                <div>{capPicker(edit.capabilities, v => setEdit({ ...edit, capabilities: v }))}</div>{" "}
                 <button
                   onClick={() =>
                     run(async () => {
                       await api(`/api/orgs/${orgId}/structure/resources/${r.id}`, {
-                        label: edit.label, kind: edit.kind, nodeId: edit.nodeId, capacity: Number(edit.capacity), revision,
+                        label: edit.label, kind: edit.kind, nodeId: edit.nodeId, capacity: Number(edit.capacity),
+                        mode: edit.mode || undefined, type: edit.type || undefined,
+                        quantity: edit.quantity ? Number(edit.quantity) : undefined,
+                        capabilities: edit.capabilities, revision,
                       }, "PATCH");
                       setEditId("");
                     })
@@ -499,19 +656,30 @@ function Resources(props: {
         </select>{" "}
         <input placeholder="label (e.g. Theatre 2)" value={form.label} onChange={e => setForm({ ...form, label: e.target.value })} style={{ width: "12rem" }} />{" "}
         capacity <input type="number" min={1} value={form.capacity} onChange={e => setForm({ ...form, capacity: e.target.value })} style={{ width: "4rem" }} />{" "}
+        mode <select value={form.mode} onChange={e => setForm({ ...form, mode: e.target.value })}>
+          <option value="">default</option>
+          {RESOURCE_MODES.map(m => <option key={m} value={m}>{m}</option>)}
+        </select>{" "}
+        type <input value={form.type} onChange={e => setForm({ ...form, type: e.target.value })} style={{ width: "7rem" }} />{" "}
+        qty <input type="number" min={1} value={form.quantity} onChange={e => setForm({ ...form, quantity: e.target.value })} style={{ width: "4rem" }} />{" "}
         <button
           onClick={() =>
             run(async () => {
               await api(`/api/orgs/${orgId}/structure/resources`, {
-                nodeId: form.nodeId, kind: form.kind, label: form.label, capacity: Number(form.capacity), revision,
+                nodeId: form.nodeId, kind: form.kind, label: form.label, capacity: Number(form.capacity),
+                mode: form.mode || undefined, type: form.type || undefined,
+                quantity: form.quantity ? Number(form.quantity) : undefined,
+                capabilities: form.capabilities,
+                revision,
               });
-              setForm({ ...form, label: "" });
+              setForm({ ...form, label: "", type: "", quantity: "" });
             })
           }
         >
           Add resource
         </button>
       </p>
+      <p style={{ fontSize: "0.85em" }}>{capPicker(form.capabilities, v => setForm({ ...form, capabilities: v }))}</p>
     </div>
   );
 }

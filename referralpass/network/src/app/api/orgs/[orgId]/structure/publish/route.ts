@@ -2,8 +2,9 @@ import { hospital } from "@/lib/agents";
 import { member } from "@/lib/auth";
 import { route } from "@/lib/http";
 import { primeBedStatus } from "@/lib/beds";
-import { publish } from "@/lib/structure";
+import { publish, hospitalServices } from "@/lib/structure";
 import { storeFor } from "@/lib/structure-store";
+import { codeResolver, heldBedIds } from "@/lib/v2db";
 import { saveOrg, getOrg } from "@/lib/store";
 
 const PUBLISHERS = ["owner", "admin"] as const;
@@ -15,17 +16,22 @@ export const POST = route<{ orgId: string }>(async (req, { orgId }, body) => {
   const store = storeFor(orgId);
   const data = await store.load();
   const h = (await getOrg(orgId)).status === "verified" ? await hospital(orgId) : null;
-  const held = new Set(
-    ((h ? await h.receive.receiverView() : { transfers: [] }) as { transfers: { destination?: { bedId?: string }; status: string }[] })
+  const held = new Set([
+    ...((h ? await h.receive.receiverView() : { transfers: [] }) as { transfers: { destination?: { bedId?: string }; status: string }[] })
       .transfers.filter(t => ["accepted", "en_route"].includes(t.status) && t.destination?.bedId)
       .map(t => String(t.destination!.bedId)),
-  );
-  const { version, services } = publish(data, held, email, {
+    ...(await heldBedIds(orgId)),
+  ]);
+  const { version } = publish(data, held, email, {
     revision: Number.isInteger(body.revision) ? Number(body.revision) : undefined,
   });
   await store.save(data);
   await primeBedStatus(orgId, email);
   const org = await getOrg(orgId);
+  // Partners only ever see shared codes: local catalogue entries resolve to
+  // their core parent.
+  const resolve = await codeResolver(orgId);
+  const services = hospitalServices(data.versions[version], resolve);
   org.services = services;
   await saveOrg(org);
   return { ok: true, version, services };

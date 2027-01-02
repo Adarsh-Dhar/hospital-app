@@ -2,12 +2,15 @@
 // All mutations run against the draft inside StructureStoreData; publishing
 // snapshots the draft as an immutable version and derives org.services.
 import crypto from "node:crypto";
-import { BED_CATEGORIES, RESOURCE_KINDS, SERVICE_CODES } from "@referralpass/protocol/vocab";
+import { BED_CATEGORIES, CAPABILITY_CODES, RESOURCE_KINDS, RESOURCE_MODES, SERVICE_CODES } from "@referralpass/protocol/vocab";
+import type { ResourceMode } from "@referralpass/protocol/vocab";
 import type {
   Bed,
   BedType,
+  Hours,
   Node,
   NodeType,
+  Offering,
   Resource,
   Structure,
   StructureStoreData,
@@ -37,12 +40,36 @@ const LEVEL: Record<NodeType, number> = {
 
 const id = (p: string) => `${p}-${crypto.randomUUID().slice(0, 8)}`;
 
+// A service code is either a core SERVICE_CODES entry or a hospital-local
+// "local:<slug>" code that maps to a core parent in the catalogue.
+export const isServiceCode = (c: string) =>
+  (SERVICE_CODES as readonly string[]).includes(c) || /^local:[a-z0-9][a-z0-9-]{0,60}$/.test(c);
+
+const isCapabilityCode = (c: string) =>
+  (CAPABILITY_CODES as readonly string[]).includes(c) || /^local:[a-z0-9][a-z0-9-]{0,60}$/.test(c);
+
+const cleanHours = (h: unknown): Hours => {
+  if (h === "always" || h === undefined || h === null) return "always";
+  const o = h as { days?: unknown; open?: unknown; close?: unknown };
+  const days = Array.isArray(o.days) ? [...new Set(o.days.map(Number).filter(d => d >= 0 && d <= 6))] : [];
+  const open = Number(o.open);
+  const close = Number(o.close);
+  if (!days.length || !Number.isFinite(open) || !Number.isFinite(close) || open < 0 || close > 1440 || close <= open) {
+    throw new Error("invalid hours — need days[], open/close minutes with close after open");
+  }
+  return { days, open, close };
+};
+
 export function emptyStructure(): Structure {
-  return { version: 0, revision: 0, nodes: [], bedTypes: [], beds: [], resources: [] };
+  return { version: 0, revision: 0, nodes: [], bedTypes: [], beds: [], resources: [], offerings: [] };
 }
 
 export function draftOf(data: StructureStoreData): Structure {
   data.draft ??= emptyStructure();
+  // Migrate drafts written before v2 fields existed.
+  data.draft.resources ??= [];
+  data.draft.offerings ??= [];
+  for (const b of data.draft.beds) b.capabilities ??= [];
   return data.draft;
 }
 
@@ -81,10 +108,14 @@ export function nodePath(s: Structure, nodeId: string): Node[] {
   return out;
 }
 
-// Services a node offers: its own codes plus every ancestor's.
+// Services a node offers: its own codes plus every ancestor's, including
+// service offerings (raw codes; local codes resolve to their core parent at
+// match/publish time via the catalogue resolver).
 export function servicesAt(s: Structure, nodeId: string): string[] {
   const out = new Set<string>();
+  const ids = new Set(nodePath(s, nodeId).map(n => n.id));
   for (const n of nodePath(s, nodeId)) for (const c of n.serviceCodes) out.add(c);
+  for (const o of s.offerings ?? []) if (ids.has(o.nodeId)) out.add(o.service);
   return [...out];
 }
 
@@ -129,7 +160,7 @@ function requireRevision(s: Structure, revision?: number) {
 
 export function addNode(
   data: StructureStoreData,
-  input: { parentId?: string | null; type: NodeType; name: string; code?: string; serviceCodes?: string[]; order?: number; revision?: number },
+  input: { parentId?: string | null; type: NodeType; name: string; code?: string; displayLabel?: string; serviceCodes?: string[]; order?: number; revision?: number },
 ): Node {
   const s = draftOf(data);
   requireRevision(s, input.revision);
@@ -147,6 +178,7 @@ export function addNode(
     type: input.type,
     name,
     code: input.code?.trim() || undefined,
+    displayLabel: input.displayLabel?.trim() || undefined,
     serviceCodes: [...new Set((input.serviceCodes ?? []).map(String))].filter(c =>
       (SERVICE_CODES as readonly string[]).includes(c),
     ),
@@ -161,7 +193,7 @@ export function addNode(
 export function updateNode(
   data: StructureStoreData,
   nodeId: string,
-  patch: { name?: string; parentId?: string | null; order?: number; active?: boolean; serviceCodes?: string[]; code?: string; revision?: number },
+  patch: { name?: string; parentId?: string | null; order?: number; active?: boolean; serviceCodes?: string[]; code?: string; displayLabel?: string; revision?: number },
 ): Node {
   const s = draftOf(data);
   requireRevision(s, patch.revision);
@@ -173,6 +205,7 @@ export function updateNode(
     n.name = name;
   }
   if (patch.code !== undefined) n.code = patch.code.trim() || undefined;
+  if (patch.displayLabel !== undefined) n.displayLabel = patch.displayLabel.trim() || undefined;
   if (patch.order !== undefined && Number.isInteger(patch.order)) n.order = Number(patch.order);
   if (patch.serviceCodes !== undefined) {
     n.serviceCodes = [...new Set(patch.serviceCodes.map(String))].filter(c =>
@@ -255,6 +288,7 @@ export function addBeds(
     from?: number;
     to?: number;
     pad?: number;
+    capabilities?: string[];
     revision?: number;
   },
 ): Bed[] {
@@ -278,12 +312,13 @@ export function addBeds(
   const existing = new Set(s.beds.map(b => b.code));
   const dupe = codes.find(c => existing.has(c));
   if (dupe) throw new Error(`duplicate bed code: ${dupe}`);
+  const capabilities = [...new Set((input.capabilities ?? []).map(String))].filter(isCapabilityCode);
   const beds = codes.map(code => ({
     id: id("b"),
     nodeId: node.id,
     code,
     bedTypeId: bt.id,
-    capabilities: [] as string[],
+    capabilities: [...capabilities],
     active: true,
   }));
   s.beds.push(...beds);
@@ -294,7 +329,7 @@ export function addBeds(
 export function updateBed(
   data: StructureStoreData,
   bedId: string,
-  patch: { nodeId?: string; bedTypeId?: string; code?: string; active?: boolean; revision?: number },
+  patch: { nodeId?: string; bedTypeId?: string; code?: string; active?: boolean; capabilities?: string[]; revision?: number },
 ): Bed {
   const s = draftOf(data);
   requireRevision(s, patch.revision);
@@ -315,6 +350,9 @@ export function updateBed(
     b.code = code;
   }
   if (patch.active !== undefined) b.active = Boolean(patch.active);
+  if (patch.capabilities !== undefined) {
+    b.capabilities = [...new Set(patch.capabilities.map(String))].filter(isCapabilityCode);
+  }
   bump(data, s);
   return b;
 }
@@ -322,9 +360,28 @@ export function updateBed(
 // ---------------------------------------------------------------------------
 // Resources (theatres, imaging, labs): bookable shared capacity on a node.
 
+// Default commitment mode per legacy kind: theatres, imaging and labs are
+// booked per session; pharmacies and misc equipment are counted in units.
+const defaultMode = (kind: string): ResourceMode =>
+  ["theatre", "imaging", "laboratory"].includes(kind) ? "session" : "quantity";
+
+const cleanCapabilities = (v: unknown): string[] =>
+  [...new Set((Array.isArray(v) ? v : []).map(String))].filter(isCapabilityCode);
+
 export function addResource(
   data: StructureStoreData,
-  input: { nodeId: string; kind: string; label: string; capacity?: number; revision?: number },
+  input: {
+    nodeId: string;
+    kind: string;
+    label: string;
+    capacity?: number;
+    mode?: string;
+    type?: string;
+    capabilities?: string[];
+    quantity?: number;
+    hours?: unknown;
+    revision?: number;
+  },
 ): Resource {
   const s = draftOf(data);
   requireRevision(s, input.revision);
@@ -332,10 +389,27 @@ export function addResource(
   if (!(RESOURCE_KINDS as readonly string[]).includes(input.kind)) {
     throw new Error(`unknown resource kind — use one of: ${RESOURCE_KINDS.join(", ")}`);
   }
+  const mode = (input.mode ?? defaultMode(input.kind)) as ResourceMode;
+  if (!(RESOURCE_MODES as readonly string[]).includes(mode)) {
+    throw new Error(`unknown resource mode — use one of: ${RESOURCE_MODES.join(", ")}`);
+  }
   const label = String(input.label ?? "").trim();
   if (!label || label.length > 120) throw new Error("label is required (max 120 characters)");
   const capacity = Number.isInteger(input.capacity) && Number(input.capacity) > 0 ? Number(input.capacity) : 1;
-  const r: Resource = { id: id("r"), nodeId: input.nodeId, kind: input.kind, label, capacity, active: true };
+  const quantity = Number.isInteger(input.quantity) && Number(input.quantity) > 0 ? Number(input.quantity) : capacity;
+  const r: Resource = {
+    id: id("r"),
+    nodeId: input.nodeId,
+    kind: input.kind,
+    label,
+    capacity,
+    active: true,
+    mode,
+    type: input.type?.trim() || input.kind,
+    capabilities: cleanCapabilities(input.capabilities),
+    quantity: mode === "quantity" ? quantity : undefined,
+    hours: cleanHours(input.hours),
+  };
   (s.resources ??= []).push(r);
   bump(data, s);
   return r;
@@ -344,7 +418,19 @@ export function addResource(
 export function updateResource(
   data: StructureStoreData,
   resourceId: string,
-  patch: { nodeId?: string; kind?: string; label?: string; capacity?: number; active?: boolean; revision?: number },
+  patch: {
+    nodeId?: string;
+    kind?: string;
+    label?: string;
+    capacity?: number;
+    mode?: string;
+    type?: string;
+    capabilities?: string[];
+    quantity?: number;
+    hours?: unknown;
+    active?: boolean;
+    revision?: number;
+  },
 ): Resource {
   const s = draftOf(data);
   requireRevision(s, patch.revision);
@@ -368,9 +454,81 @@ export function updateResource(
   if (patch.capacity !== undefined && Number.isInteger(patch.capacity) && patch.capacity > 0) {
     r.capacity = patch.capacity;
   }
+  if (patch.mode !== undefined) {
+    if (!(RESOURCE_MODES as readonly string[]).includes(patch.mode)) {
+      throw new Error(`unknown resource mode — use one of: ${RESOURCE_MODES.join(", ")}`);
+    }
+    r.mode = patch.mode as ResourceMode;
+  }
+  if (patch.type !== undefined) r.type = patch.type.trim() || r.kind;
+  if (patch.capabilities !== undefined) r.capabilities = cleanCapabilities(patch.capabilities);
+  if (patch.quantity !== undefined && Number.isInteger(patch.quantity) && patch.quantity > 0) {
+    r.quantity = patch.quantity;
+  }
+  if (patch.hours !== undefined) r.hours = cleanHours(patch.hours);
   if (patch.active !== undefined) r.active = Boolean(patch.active);
   bump(data, s);
   return r;
+}
+
+// ---------------------------------------------------------------------------
+// Service offerings: a service on a node plus the conditions the agent must
+// verify before promising it (hours, on-call specialty, required resources).
+
+export function addOffering(
+  data: StructureStoreData,
+  input: { nodeId: string; service: string; hours?: unknown; needsTeam?: string; needsResources?: string[]; revision?: number },
+): Offering {
+  const s = draftOf(data);
+  requireRevision(s, input.revision);
+  if (!byId(s.nodes, input.nodeId)) throw new Error("unknown node");
+  const service = String(input.service ?? "").trim();
+  if (!isServiceCode(service)) throw new Error("unknown service code");
+  const o: Offering = {
+    id: id("o"),
+    nodeId: input.nodeId,
+    service,
+    hours: cleanHours(input.hours),
+    needsTeam: input.needsTeam?.trim() || undefined,
+    needsResources: [...new Set((input.needsResources ?? []).map(String))].filter(Boolean).slice(0, 20),
+  };
+  (s.offerings ??= []).push(o);
+  bump(data, s);
+  return o;
+}
+
+export function updateOffering(
+  data: StructureStoreData,
+  offeringId: string,
+  patch: { nodeId?: string; service?: string; hours?: unknown; needsTeam?: string | null; needsResources?: string[]; revision?: number },
+): Offering {
+  const s = draftOf(data);
+  requireRevision(s, patch.revision);
+  const o = (s.offerings ?? []).find(x => x.id === offeringId);
+  if (!o) throw new Error("unknown offering");
+  if (patch.nodeId !== undefined) {
+    if (!byId(s.nodes, patch.nodeId)) throw new Error("unknown node");
+    o.nodeId = patch.nodeId;
+  }
+  if (patch.service !== undefined) {
+    const service = String(patch.service).trim();
+    if (!isServiceCode(service)) throw new Error("unknown service code");
+    o.service = service;
+  }
+  if (patch.hours !== undefined) o.hours = cleanHours(patch.hours);
+  if (patch.needsTeam !== undefined) o.needsTeam = patch.needsTeam?.trim() || undefined;
+  if (patch.needsResources !== undefined) {
+    o.needsResources = [...new Set(patch.needsResources.map(String))].filter(Boolean).slice(0, 20);
+  }
+  bump(data, s);
+  return o;
+}
+
+export function removeOffering(data: StructureStoreData, offeringId: string, revision?: number): void {
+  const s = draftOf(data);
+  requireRevision(s, revision);
+  s.offerings = (s.offerings ?? []).filter(o => o.id !== offeringId);
+  bump(data, s);
 }
 
 // ---------------------------------------------------------------------------
@@ -413,25 +571,44 @@ export function validate(s: Structure): string[] {
     if (!nodeIds.has(b.nodeId)) errors.push(`bed ${b.id}: unknown node`);
     if (!typeIds.has(b.bedTypeId)) errors.push(`bed ${b.id}: unknown bed type`);
     if (codes.has(b.code)) errors.push(`bed ${b.id}: duplicate code ${b.code}`);
+    for (const c of b.capabilities ?? []) {
+      if (!isCapabilityCode(c)) errors.push(`bed ${b.id}: unknown capability ${c}`);
+    }
     codes.add(b.code);
   }
   for (const r of s.resources ?? []) {
     if (!nodeIds.has(r.nodeId)) errors.push(`resource ${r.id}: unknown node`);
     if (!(RESOURCE_KINDS as readonly string[]).includes(r.kind)) errors.push(`resource ${r.id}: unknown kind ${r.kind}`);
+    if (r.mode && !(RESOURCE_MODES as readonly string[]).includes(r.mode)) errors.push(`resource ${r.id}: unknown mode ${r.mode}`);
+    for (const c of r.capabilities ?? []) {
+      if (!isCapabilityCode(c)) errors.push(`resource ${r.id}: unknown capability ${c}`);
+    }
+  }
+  for (const o of s.offerings ?? []) {
+    if (!nodeIds.has(o.nodeId)) errors.push(`offering ${o.id}: unknown node`);
+    if (!isServiceCode(o.service)) errors.push(`offering ${o.id}: unknown service ${o.service}`);
+    for (const c of o.needsResources ?? []) {
+      if (!isServiceCode(c) && !isCapabilityCode(c)) errors.push(`offering ${o.id}: unknown resource requirement ${c}`);
+    }
   }
   if (!s.nodes.length) errors.push("structure has no nodes");
   return errors;
 }
 
-// Services the whole hospital offers: union of service codes on nodes that
-// are active with every ancestor active — a deactivated department must not
-// keep advertising its services to partner hospitals.
-export function hospitalServices(s: Structure): string[] {
+// Services the whole hospital offers: union of service codes and offerings on
+// nodes that are active with every ancestor active — a deactivated department
+// must not keep advertising its services to partner hospitals. `resolve`
+// maps local catalogue codes to their core parent so partners only ever see
+// shared codes.
+export function hospitalServices(s: Structure, resolve?: (code: string) => string): string[] {
+  const r = resolve ?? ((c: string) => c);
   return [
     ...new Set(
       s.nodes
         .filter(n => nodePath(s, n.id).every(x => x.active))
-        .flatMap(n => n.serviceCodes),
+        .flatMap(n => n.serviceCodes)
+        .concat((s.offerings ?? []).filter(o => nodePath(s, o.nodeId).every(x => x.active)).map(o => o.service))
+        .map(r),
     ),
   ];
 }
@@ -487,8 +664,9 @@ export function publish(
     publishedAt: Date.now(),
     nodes: draft.nodes.map(n => ({ ...n, serviceCodes: [...n.serviceCodes] })),
     bedTypes: draft.bedTypes.map(t => ({ ...t })),
-    beds: draft.beds.map(b => ({ ...b, capabilities: [...b.capabilities] })),
-    resources: (draft.resources ?? []).map(r => ({ ...r })),
+    beds: draft.beds.map(b => ({ ...b, capabilities: [...(b.capabilities ?? [])] })),
+    resources: (draft.resources ?? []).map(r => ({ ...r, capabilities: [...(r.capabilities ?? [])] })),
+    offerings: (draft.offerings ?? []).map(o => ({ ...o, needsResources: [...(o.needsResources ?? [])] })),
   };
   data.versions[version] = snapshot;
   // The draft stays as the working copy for the next revision; only the

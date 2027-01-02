@@ -19,6 +19,11 @@ export const PATCH = route<P>(async (req, { orgId, resourceId }, body) => {
     kind: body.kind !== undefined ? String(body.kind) : undefined,
     label: body.label !== undefined ? String(body.label) : undefined,
     capacity: Number.isInteger(body.capacity) ? Number(body.capacity) : undefined,
+    mode: body.mode !== undefined ? String(body.mode) : undefined,
+    type: body.type !== undefined ? String(body.type) : undefined,
+    capabilities: body.capabilities !== undefined ? (Array.isArray(body.capabilities) ? body.capabilities.map(String) : []) : undefined,
+    quantity: Number.isInteger(body.quantity) ? Number(body.quantity) : undefined,
+    hours: body.hours,
     active: body.active !== undefined ? body.active === true : undefined,
     revision: Number.isInteger(body.revision) ? Number(body.revision) : undefined,
   });

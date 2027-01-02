@@ -12,6 +12,7 @@ export const REQUEST_FIELDS = [
   "urgency",
   "consentRef",
   "report",
+  "requires",
 ] as const;
 
 export interface ReceiverInfo {
@@ -19,6 +20,11 @@ export interface ReceiverInfo {
   url: string;
   services: string[];
   bedCategories?: string[];
+  // Manifest schema version: 2+ receivers understand `requires` and publish
+  // per-service capability codes. Absent/older receivers must never receive
+  // a requires list they would silently ignore.
+  schemaVersion?: number;
+  serviceCapabilities?: Record<string, string[]>;
 }
 
 export interface ReferrerTransfer extends Json {
@@ -39,6 +45,7 @@ export interface ReferrerTransfer extends Json {
   reason?: string;
   warning?: string;
   receipt?: Json;
+  requires?: string[];
   unit?: string;
   ackedAt?: number;
   proof?: unknown;
@@ -147,6 +154,7 @@ export function createReferrer(agent: AgentContext, opts: ReferrerOptions) {
       warning: t.warning,
       receipt: t.receipt,
       unit: t.unit,
+      requires: t.requires,
       requestedAt: t.requestedAt,
     };
   }
@@ -167,9 +175,21 @@ export function createReferrer(agent: AgentContext, opts: ReferrerOptions) {
     if (target.bedCategories?.length && !target.bedCategories.includes(String(p.bed))) {
       throw new Error("receiver does not support this bed category");
     }
+    const requires = Array.isArray(p.requires) ? p.requires.map(String).filter(Boolean) : [];
+    if (requires.length) {
+      if (!target.schemaVersion || target.schemaVersion < 2) {
+        throw new Error("receiver cannot check capability requirements automatically");
+      }
+      const caps = target.serviceCapabilities?.[String(p.service)] ?? [];
+      const unknown = requires.filter(c => !caps.includes(c));
+      if (unknown.length) {
+        throw new Error(`receiver does not advertise required capabilities: ${unknown.join(", ")}`);
+      }
+    }
     const id = `TR-${crypto.randomUUID().slice(0, 8)}`;
     const t = {
       ...pick(p),
+      requires: requires.length ? requires : undefined,
       id,
       receiver: target.url,
       direction: "out",

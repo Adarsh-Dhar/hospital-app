@@ -23,6 +23,7 @@ export const PATCH = route<P>(async (req, { orgId, bedId }, body) => {
     bedTypeId: body.bedTypeId !== undefined ? String(body.bedTypeId) : undefined,
     code: body.code !== undefined ? String(body.code) : undefined,
     active: body.active !== undefined ? body.active === true : undefined,
+    capabilities: body.capabilities !== undefined ? (Array.isArray(body.capabilities) ? body.capabilities.map(String) : []) : undefined,
     revision: Number.isInteger(body.revision) ? Number(body.revision) : undefined,
   });
   await store.save(data);

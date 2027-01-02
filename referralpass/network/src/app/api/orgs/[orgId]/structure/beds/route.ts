@@ -20,6 +20,7 @@ export const POST = route<{ orgId: string }>(async (req, { orgId }, body) => {
     from: Number.isInteger(body.from) ? Number(body.from) : undefined,
     to: Number.isInteger(body.to) ? Number(body.to) : undefined,
     pad: Number.isInteger(body.pad) ? Number(body.pad) : undefined,
+    capabilities: Array.isArray(body.capabilities) ? body.capabilities.map(String) : undefined,
     revision: Number.isInteger(body.revision) ? Number(body.revision) : undefined,
   });
   await store.save(data);

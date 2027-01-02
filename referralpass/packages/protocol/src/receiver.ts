@@ -15,6 +15,9 @@ export interface Transfer extends Json {
   urgency?: string;
   consentRef?: string;
   report?: string;
+  // Capability codes the referrer requires the destination to satisfy
+  // (protocol schema 2+). Unknown codes make the request not_possible.
+  requires?: string[];
   status: string;
   reason?: string;
   warning?: string;
@@ -50,6 +53,11 @@ export interface CapacityProvider {
   summary(): Promise<unknown> | unknown;
   // Advisory: units that could take this request, for staff scoping.
   matchUnits?(t: Transfer): Promise<string[]> | string[];
+  // Human-readable reason when accepts() fails (shown to the referrer).
+  explain?(t: Transfer): Promise<string> | string;
+  // Release any commitments held for this transfer. Called when the transfer
+  // leaves the holding states (cancel, revoke, arrive, handover).
+  release?(t: Transfer, event: string): Promise<void> | void;
 }
 
 export interface Capacity {
@@ -191,9 +199,10 @@ export function createReceiver(agent: AgentContext, opts: ReceiverOptions) {
           urgency: b.urgency,
           consentRef: b.consentRef,
           report: b.report,
+          requires: Array.isArray(b.requires) ? b.requires.map(String) : undefined,
           status: "",
           receivedAt: Date.now(),
-          units: await provider.matchUnits?.({ id: String(b.id), service: String(b.service), bed: String(b.bed), status: "" } as Transfer),
+          units: await provider.matchUnits?.({ id: String(b.id), service: String(b.service), bed: String(b.bed), requires: Array.isArray(b.requires) ? b.requires.map(String) : undefined, status: "" } as Transfer),
         } as unknown as Transfer;
         t.unit = (t.units as string[] | undefined)?.[0];
         agent.state.transfers[t.id] = t;
@@ -201,7 +210,7 @@ export function createReceiver(agent: AgentContext, opts: ReceiverOptions) {
           t.reason = "service not offered";
           await set(t, "rejected");
         } else if (!(await provider.accepts(String(b.bed), String(b.service)))) {
-          t.reason = "no unit offers this service with that bed type";
+          t.reason = (await provider.explain?.(t)) ?? "no unit offers this service with that bed type";
           await set(t, "rejected");
         } else {
           await set(t, missing(t).length ? "needs_info" : "awaiting_clinician");
@@ -229,6 +238,7 @@ export function createReceiver(agent: AgentContext, opts: ReceiverOptions) {
       need(!["arrived", "handed_over", "rejected", "cancelled"].includes(s), `cannot cancel from ${s}`);
       cur.reason = String(b.reason ?? "").trim() || "cancelled by referrer";
       await set(cur, "cancelled", { reason: cur.reason });
+      await provider.release?.(cur, "cancelled");
     } else if (msg.type === "transfer.ack") {
       need(t?.receipt, "nothing to acknowledge");
       agent.log("acceptance.acknowledged", { id: t!.id });
@@ -328,7 +338,9 @@ export function createReceiver(agent: AgentContext, opts: ReceiverOptions) {
     if (action === "revoke") {
       need(["accepted", "en_route"].includes(s), "nothing to revoke");
       t.reason = reason;
-      return set(t, "revoked", { clinician, reason });
+      const out = await set(t, "revoked", { clinician, reason });
+      await provider.release?.(t, "revoked");
+      return out;
     }
     if (action === "arrive") {
       need(t.receipt && !["arrived", "handed_over"].includes(s), "cannot record arrival");
@@ -339,10 +351,14 @@ export function createReceiver(agent: AgentContext, opts: ReceiverOptions) {
         t.destination = (await provider.reserve(t, bedChoice)).destination;
       }
       if (active || opts.provider) await provider.arrive(t);
-      return set(t, "arrived", { clinician, acceptanceActive: active });
+      const out = await set(t, "arrived", { clinician, acceptanceActive: active });
+      await provider.release?.(t, "arrived");
+      return out;
     }
     need(action === "handover" && s === "arrived", "record arrival first");
-    return set(t, "handed_over", { clinician });
+    const out = await set(t, "handed_over", { clinician });
+    await provider.release?.(t, "handed_over");
+    return out;
   }
 
   return { capacity: legacyCapacity, getTransfer, handleA2A, receiverView, setCapacity, decide, provider };
