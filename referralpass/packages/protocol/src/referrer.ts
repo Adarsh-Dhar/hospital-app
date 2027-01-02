@@ -273,36 +273,52 @@ export function createReferrer(agent: AgentContext, opts: ReferrerOptions) {
     return ask("transfer.depart", { id, etaMinutes });
   }
 
-  // Push pending updates until the receiver decides; safe to run on an interval.
-  async function retryPending() {
-    for (const t of transfers()) {
-      if (t.cancelPending) {
-        try {
-          await ask("transfer.cancel", { id: t.id, reason: t.cancelReason });
-        } catch (e) {
-          if (!(e instanceof PeerUnavailableError)) {
-            try {
-              await ask("transfer.status", { id: t.id });
-            } catch {
-              /* keep the pending cancellation */
-            }
+  // Ids of outgoing transfers that still need a retry push. Read under the
+  // agent-state lock; each id is then retried via retryOne() in its own
+  // locked section so one slow peer cannot hold the hospital's lock for the
+  // whole sweep.
+  function pendingRetryIds(): string[] {
+    return transfers()
+      .filter(t => !["rejected", "handed_over", "cancelled"].includes(t.status))
+      .map(t => t.id);
+  }
+
+  // Push pending updates for one transfer until the receiver decides; safe
+  // to run on an interval. The caller holds the agent-state lock, so the
+  // peer round-trip inside ask() is bounded by one transfer's timeout.
+  async function retryOne(id: string) {
+    const t = transfers().find(x => x.id === id);
+    if (!t) return;
+    if (t.cancelPending) {
+      try {
+        await ask("transfer.cancel", { id: t.id, reason: t.cancelReason });
+      } catch (e) {
+        if (!(e instanceof PeerUnavailableError)) {
+          try {
+            await ask("transfer.status", { id: t.id });
+          } catch {
+            /* keep the pending cancellation */
           }
         }
-        continue;
       }
-      if (["rejected", "handed_over", "cancelled"].includes(t.status)) continue;
-      try {
-        if (t.status === "sending") await ask("transfer.request", { ...pick(t), id: t.id });
-        else await ask("transfer.status", { id: t.id });
-      } catch {
-        /* receiver may be offline; try again next tick */
-      }
+      return;
     }
+    try {
+      if (t.status === "sending") await ask("transfer.request", { ...pick(t), id: t.id });
+      else await ask("transfer.status", { id: t.id });
+    } catch {
+      /* receiver may be offline; try again next tick */
+    }
+  }
+
+  // Push pending updates until the receiver decides; safe to run on an interval.
+  async function retryPending() {
+    for (const id of pendingRetryIds()) await retryOne(id);
   }
 
   function outgoingView() {
     return { transfers: transfers().map(viewTransfer) };
   }
 
-  return { ask, getTransfer, requestTransfer, sendEta, sendInfo, depart, cancelTransfer, retryPending, outgoingView };
+  return { ask, getTransfer, requestTransfer, sendEta, sendInfo, depart, cancelTransfer, retryPending, retryOne, pendingRetryIds, outgoingView };
 }

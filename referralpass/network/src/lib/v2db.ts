@@ -9,6 +9,7 @@
 // them to $n. Times are epoch milliseconds everywhere.
 import crypto from "node:crypto";
 import path from "node:path";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { DatabaseSync } from "node:sqlite";
 import { DATA } from "./store";
 import { dbEnabled, q, tx } from "./db";
@@ -89,6 +90,7 @@ function lite(): DatabaseSync {
         org_id TEXT NOT NULL, id TEXT NOT NULL, email TEXT,
         sealed_refresh_token TEXT NOT NULL, calendars TEXT NOT NULL DEFAULT '[]',
         coordination_id TEXT, created_at INTEGER NOT NULL,
+        scopes TEXT, last_refresh_at INTEGER, last_freebusy_at INTEGER, last_error TEXT,
         PRIMARY KEY(org_id, id));
       CREATE TABLE IF NOT EXISTS calendar_mappings(
         org_id TEXT NOT NULL, connection_id TEXT NOT NULL, calendar_id TEXT NOT NULL,
@@ -122,6 +124,10 @@ function lite(): DatabaseSync {
       ["holds", "ALTER TABLE holds ADD COLUMN created_by TEXT"],
       ["holds", "ALTER TABLE holds ADD COLUMN confirmed_by TEXT"],
       ["holds", "ALTER TABLE holds ADD COLUMN released_by TEXT"],
+      ["calendar_connections", "ALTER TABLE calendar_connections ADD COLUMN scopes TEXT"],
+      ["calendar_connections", "ALTER TABLE calendar_connections ADD COLUMN last_refresh_at INTEGER"],
+      ["calendar_connections", "ALTER TABLE calendar_connections ADD COLUMN last_freebusy_at INTEGER"],
+      ["calendar_connections", "ALTER TABLE calendar_connections ADD COLUMN last_error TEXT"],
     ];
     for (const [, ddl] of alters) {
       try { d.exec(ddl); } catch { /* column already exists or table missing */ }
@@ -158,10 +164,24 @@ const be = (): BE => (dbEnabled() ? pgBE : liteBE);
 // Single-process assumption for the SQLite backend: serialise compound
 // operations per org so a reserve check-and-insert cannot interleave. The
 // Postgres backend relies on row locks inside transactions instead.
+//
+// The lock is reentrant within one async context: withAgentLock holds the
+// org lock for a whole agent mutation, and that mutation legitimately calls
+// inTx() for the same org (e.g. reserve -> reserveHolds). Without
+// reentrancy the inner acquisition would queue behind the outer one and
+// deadlock the request while its Postgres advisory lock stays held.
+// Reentrancy is scoped by AsyncLocalStorage, so a nested HTTP request
+// handled in a different async context still serialises normally.
 const locks = new Map<string, Promise<unknown>>();
+const heldLocks = new AsyncLocalStorage<ReadonlySet<string>>();
 export function withOrgLock<T>(orgId: string, fn: () => T | Promise<T>): Promise<T> {
+  const held = heldLocks.getStore();
+  if (held?.has(orgId)) return Promise.resolve().then(fn);
   const prev = locks.get(orgId) ?? Promise.resolve();
-  const next = prev.then(fn, fn);
+  const ctx = new Set(held ?? []);
+  ctx.add(orgId);
+  const run = () => heldLocks.run(ctx, fn);
+  const next = prev.then(run, run);
   locks.set(orgId, next.then(() => undefined, () => undefined));
   return next;
 }
@@ -781,12 +801,23 @@ export interface CalendarConnection {
   calendars: string[];
   coordinationId?: string;
   createdAt: number;
+  // Diagnostics only — never token material.
+  scopes?: string;
+  lastRefreshAt?: number;
+  lastFreeBusyAt?: number;
+  lastError?: string;
 }
 
 interface CalConnRow {
   org_id: string; id: string; email: string | null; sealed_refresh_token: string;
   calendars: string; coordination_id: string | null; created_at: number;
+  scopes?: string | null; last_refresh_at?: number | null;
+  last_freebusy_at?: number | null; last_error?: string | null;
 }
+
+const CAL_CONN_COLS =
+  "org_id, id, email, sealed_refresh_token, calendars, coordination_id, created_at, " +
+  "scopes, last_refresh_at, last_freebusy_at, last_error";
 
 const toCalConn = (r: CalConnRow): CalendarConnection => ({
   orgId: r.org_id, id: r.id, email: r.email ?? undefined,
@@ -794,11 +825,15 @@ const toCalConn = (r: CalConnRow): CalendarConnection => ({
   calendars: json<string[]>(r.calendars || "[]"),
   coordinationId: r.coordination_id ?? undefined,
   createdAt: Number(r.created_at),
+  scopes: r.scopes ?? undefined,
+  lastRefreshAt: r.last_refresh_at != null ? Number(r.last_refresh_at) : undefined,
+  lastFreeBusyAt: r.last_freebusy_at != null ? Number(r.last_freebusy_at) : undefined,
+  lastError: r.last_error ?? undefined,
 });
 
 export async function calendarConnections(orgId: string): Promise<CalendarConnection[]> {
   return (await all<CalConnRow>(
-    "SELECT org_id, id, email, sealed_refresh_token, calendars, coordination_id, created_at FROM calendar_connections WHERE org_id = ?", orgId,
+    `SELECT ${CAL_CONN_COLS} FROM calendar_connections WHERE org_id = ?`, orgId,
   )).map(toCalConn);
 }
 
@@ -811,6 +846,30 @@ export async function putCalendarConnection(c: Omit<CalendarConnection, "orgId" 
     orgId, c.id, c.email ?? null, c.sealedRefreshToken,
     JSON.stringify(c.calendars ?? []), c.coordinationId ?? null,
     prev?.createdAt ?? c.createdAt ?? Date.now(),
+  );
+}
+
+// Update only the diagnostics columns — used by the calendar client after
+// each token refresh / API call. Best-effort; never carries secrets.
+export async function patchCalendarConnection(
+  orgId: string,
+  id: string,
+  patch: { scopes?: string; lastRefreshAt?: number; lastFreeBusyAt?: number; lastError?: string | null },
+): Promise<void> {
+  const sets: string[] = [];
+  const params: unknown[] = [];
+  const col = (name: string, v: unknown) => {
+    params.push(v);
+    sets.push(`${name} = ?`);
+  };
+  if (patch.scopes !== undefined) col("scopes", patch.scopes);
+  if (patch.lastRefreshAt !== undefined) col("last_refresh_at", patch.lastRefreshAt);
+  if (patch.lastFreeBusyAt !== undefined) col("last_freebusy_at", patch.lastFreeBusyAt);
+  if (patch.lastError !== undefined) col("last_error", patch.lastError);
+  if (!sets.length) return;
+  await run(
+    `UPDATE calendar_connections SET ${sets.join(", ")} WHERE org_id = ? AND id = ?`,
+    ...params, orgId, id,
   );
 }
 

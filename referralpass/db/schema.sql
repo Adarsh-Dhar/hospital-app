@@ -91,6 +91,12 @@ CREATE TABLE calendar_connections (
   calendars text NOT NULL DEFAULT '[]', coordination_id text,
   created_at double precision NOT NULL,
   PRIMARY KEY (org_id, id));
+-- Connection diagnostics for the calendar settings page: last successful
+-- token refresh / FreeBusy call and the most recent error. Never tokens.
+ALTER TABLE calendar_connections ADD COLUMN IF NOT EXISTS scopes text;
+ALTER TABLE calendar_connections ADD COLUMN IF NOT EXISTS last_refresh_at double precision;
+ALTER TABLE calendar_connections ADD COLUMN IF NOT EXISTS last_freebusy_at double precision;
+ALTER TABLE calendar_connections ADD COLUMN IF NOT EXISTS last_error text;
 CREATE TABLE calendar_mappings (
   org_id text NOT NULL REFERENCES organisations,
   connection_id text NOT NULL, calendar_id text NOT NULL,

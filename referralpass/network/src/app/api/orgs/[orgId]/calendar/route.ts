@@ -15,7 +15,29 @@ export const GET = route<P>(async (req, { orgId }) => {
   }
   const { email, org } = await member(req, orgId, [...ADMIN]);
   if (q.has("connect")) return Response.redirect(consentUrl(orgId, email));
-  return listCalendars(org);
+  // Connection diagnostics for the settings page: account, granted scopes,
+  // last successful refresh / FreeBusy and the latest error. Token material
+  // is never exposed.
+  // Read diagnostics AFTER the Google call: a failed call records lastError
+  // during the attempt, so a snapshot taken beforehand would be stale.
+  let result: { items?: unknown; error?: string };
+  try {
+    result = await listCalendars(org);
+  } catch (e) {
+    result = { items: [], error: (e as Error).message };
+  }
+  const conn = (await calendarConnections(orgId)).find(c => c.id === "google");
+  const connection = conn && {
+    email: conn.email,
+    scopes: conn.scopes,
+    calendars: conn.calendars,
+    coordinationId: conn.coordinationId,
+    createdAt: conn.createdAt,
+    lastRefreshAt: conn.lastRefreshAt,
+    lastFreeBusyAt: conn.lastFreeBusyAt,
+    lastError: conn.lastError,
+  };
+  return { ...result, connection };
 });
 
 export const POST = route<P>(async (req, { orgId }, body) => {

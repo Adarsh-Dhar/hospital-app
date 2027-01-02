@@ -12,8 +12,8 @@ import { bedCategories as catsOf, hospitalServices, nodePath, servicesAt } from 
 import { storeFor, published } from "./structure-store";
 import { codeResolver } from "./v2db";
 import { DATA, getOrg, orgUrl } from "./store";
-import { dbEnabled } from "./db";
-import { loadAgentState, persistAgentState, recordInboxMessage } from "./transferdb";
+import { dbEnabled, lockPool } from "./db";
+import { loadAgentState, persistAgentState, recordInboxMessage, reloadAgentState } from "./transferdb";
 import { putAgentKey } from "./v2db";
 import { ensureWorker } from "./worker";
 
@@ -74,7 +74,7 @@ export async function hospital(orgId: string, opts: { allowPending?: boolean } =
       name: org.name,
       port: 4003,
       state: persisted ?? undefined,
-      onSave: dbEnabled() ? (s) => { void persistAgentState(orgId, s); } : undefined,
+      onSave: dbEnabled() ? (s) => persistAgentState(orgId, s) : undefined,
       onMessage: dbEnabled()
         ? (m) => recordInboxMessage(orgId, m.nonce, String(m.body?.id ?? ""), m.type)
         : undefined,
@@ -124,6 +124,107 @@ export async function serviceCapabilities(orgId: string, s: import("./structure-
     out[svc] = caps;
   }
   return Object.fromEntries(Object.entries(out).map(([k, v]) => [k, [...v]]));
+}
+
+// ---------------------------------------------------------------------------
+// Cross-process agent-state lock.
+//
+// Each process caches one agent per hospital, but agent_states in Postgres is
+// the shared truth. Every state-changing operation therefore runs inside a
+// session-level Postgres advisory lock: reload the latest snapshot, mutate,
+// persist, await the writes, then release. Two app instances can no longer
+// hold divergent copies of the same hospital's ledger.
+//
+// pg_try_advisory_lock + retry is used instead of the blocking variant so a
+// waiting request never parks a pooled connection indefinitely; the waiters
+// live on a dedicated lock pool (see db.ts) that the mutation itself never
+// needs, which makes lock-holder starvation impossible.
+
+const LOCK_KEY = (orgId: string) => `agent-state:${orgId}`;
+const LOCK_TIMEOUT_MS = Number(process.env.AGENT_LOCK_TIMEOUT_MS || 30000);
+const LOCK_RETRY_MS = 75;
+
+// In-process serializer for agent-state mutations, one queue per org. This
+// is deliberately NOT v2db's withOrgLock: agent operations hold this for
+// the whole reload -> mutate -> peer-call -> persist cycle, and inTx()
+// sections for the same org must stay runnable inside it (reserve ->
+// reserveHolds) as well as independently (ops routes) without queueing
+// behind peer HTTP latency. The Postgres advisory lock below provides the
+// cross-process half of the same guarantee.
+const agentMutex = new Map<string, Promise<unknown>>();
+function withAgentMutex<T>(orgId: string, fn: () => T | Promise<T>): Promise<T> {
+  const prev = agentMutex.get(orgId) ?? Promise.resolve();
+  const next = prev.then(fn, fn);
+  agentMutex.set(orgId, next.then(() => undefined, () => undefined));
+  return next;
+}
+
+async function acquireOrgLock(client: import("pg").PoolClient, orgId: string): Promise<void> {
+  const deadline = Date.now() + LOCK_TIMEOUT_MS;
+  for (;;) {
+    const r = await client.query<{ pg_try_advisory_lock: boolean }>(
+      "SELECT pg_try_advisory_lock(hashtext($1))",
+      [LOCK_KEY(orgId)],
+    );
+    if (r.rows[0]?.pg_try_advisory_lock) return;
+    if (Date.now() >= deadline) throw new Error(`timed out waiting for hospital state lock (${orgId})`);
+    await new Promise(r2 => setTimeout(r2, LOCK_RETRY_MS));
+  }
+}
+
+// Run fn(h) as the only mutator of this hospital's agent state. The latest
+// persisted state is reloaded under the lock before fn runs, every save fn
+// triggers is flushed before the lock is released, and a flush failure fails
+// the request — a transfer is never acknowledged as durable when it is not.
+// When fn throws, pending writes are still flushed first so partial changes
+// (e.g. a recorded replay nonce) are not lost.
+export async function withAgentLock<T>(
+  orgId: string,
+  fn: (h: Hospital) => Promise<T>,
+  opts: { allowPending?: boolean } = {},
+): Promise<T> {
+  const h = await hospital(orgId, opts);
+  const run = async (): Promise<T> => {
+    if (dbEnabled()) await reloadAgentState(orgId, h.agent.state);
+    let result: T | undefined;
+    let opError: unknown;
+    let failed = false;
+    try {
+      result = await fn(h);
+    } catch (e) {
+      opError = e;
+      failed = true;
+    }
+    const flushError = await h.agent.flush().then(() => undefined, (e: unknown) => e);
+    if (failed) {
+      if (flushError) console.error(`[agent-state] ${orgId} flush after failed op:`, (flushError as Error).message);
+      throw opError;
+    }
+    if (flushError) throw flushError;
+    return result as T;
+  };
+  if (!dbEnabled()) return withAgentMutex(orgId, run);
+  // Serialize per org inside the process before touching Postgres: without
+  // this, N concurrent requests for one org would each hold a lock-pool
+  // connection while retrying, and the winner's nested peer call (which
+  // needs a second lock connection for the other hospital) could find the
+  // pool exhausted — a self-inflicted deadlock.
+  return withAgentMutex(orgId, async () => {
+    const client = await lockPool().connect();
+    let locked = false;
+    try {
+      await acquireOrgLock(client, orgId);
+      locked = true;
+      return await run();
+    } finally {
+      if (locked) {
+        await client
+          .query("SELECT pg_advisory_unlock(hashtext($1))", [LOCK_KEY(orgId)])
+          .catch(e => console.error(`[agent-state] ${orgId} unlock failed:`, (e as Error).message));
+      }
+      client.release();
+    }
+  });
 }
 
 // Fresh capability data for the public manifest/directory: derived from the

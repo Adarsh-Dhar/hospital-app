@@ -60,6 +60,35 @@ docker compose up -d db     # postgres:17 on localhost:5436 (5432/5433/5434/5435
 `db/schema.sql` is applied automatically on first boot. Connection string:
 `postgres://referralpass:referralpass@localhost:5436/referralpass`.
 
+## Google Calendar (network app)
+
+Each hospital can connect one Google account for clinician schedules and
+coordination events — Calendar never changes or proves bed capacity.
+
+Env (`network/.env`):
+
+- `NETWORK_PUBLIC_URL` — the public base URL; the OAuth redirect URI is
+  `<NETWORK_PUBLIC_URL>/api/calendar/callback` and must match the Google
+  Console entry exactly (`http://localhost:4003` for local dev).
+- `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` — OAuth web client with the
+  Calendar API enabled and the test account listed under OAuth consent
+  screen → Test users.
+- `TOKEN_KEY` — 32 random bytes, base64 (`openssl rand -base64 32`); seals
+  refresh tokens at rest (AES-256-GCM). Server-side only, never commit.
+
+Testing status: `pnpm test:calendar` runs the whole OAuth flow against a
+mock Google server (`test-calendar.js` spawns a `next start` instance on
+:4014 with `GOOGLE_TOKEN_URL`/`GOOGLE_CALENDAR_API` pointed at the stub).
+A live check with a real Google test account is still required: connect at
+`/h/<orgId>/calendar`, pick calendars, run FreeBusy and create a
+coordination event.
+
+Known limitation: an External OAuth app in "Testing" status gets refresh
+tokens that expire after 7 days — hospitals may need to reconnect weekly
+during testing. Publishing the app (or using an Internal/Workspace app)
+removes this. No billing account is required for the Calendar API Standard
+tier.
+
 ## The agentic web layer
 
 Each hospital is an open agentic website: a public agent network that runs in the

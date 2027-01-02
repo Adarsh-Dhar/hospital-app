@@ -6,7 +6,17 @@ import { api, SignInButton, useOrgs } from "@/components/auth";
 import { HospitalNav } from "@/components/nav";
 
 type CalendarItem = { id: string; summary: string };
+type Connection = {
+  email?: string;
+  scopes?: string;
+  calendars?: string[];
+  coordinationId?: string;
+  lastRefreshAt?: number;
+  lastFreeBusyAt?: number;
+  lastError?: string;
+};
 type Config = { calendar?: { availability: string[]; coordination?: string } };
+type CalendarResponse = { items?: CalendarItem[]; error?: string; connection?: Connection };
 
 const CALENDAR_ROLES = ["owner", "calendar_admin"];
 
@@ -14,6 +24,7 @@ export default function CalendarPage() {
   const { orgId } = useParams<{ orgId: string }>();
   const { orgs, reload } = useOrgs();
   const [calendars, setCalendars] = useState<CalendarItem[] | null>(null);
+  const [connection, setConnection] = useState<Connection | null>(null);
   const [config, setConfig] = useState<Config | null>(null);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [error, setError] = useState("");
@@ -27,8 +38,12 @@ export default function CalendarPage() {
       setConfig(c);
       setSelected(new Set(c.calendar?.availability ?? []));
     }).catch(() => {});
-    api<{ items?: CalendarItem[] }>(`/api/orgs/${orgId}/calendar`)
-      .then(j => setCalendars(j.items ?? []))
+    api<CalendarResponse>(`/api/orgs/${orgId}/calendar`)
+      .then(j => {
+        setCalendars(j.items ?? []);
+        setConnection(j.connection ?? null);
+        if (j.error) setError(j.error);
+      })
       .catch(e => {
         setCalendars(null);
         setError((e as Error).message);
@@ -63,6 +78,30 @@ export default function CalendarPage() {
       ) : calendars === null ? (
         <p>Loading calendars…</p>
       ) : (
+        <>
+        {connection && (
+          <div style={{ color: "#666", fontSize: "0.9em" }}>
+            <p>
+              Connected account: <strong>{connection.email ?? "unknown"}</strong>
+              {" · "}Scopes: <code>{connection.scopes ?? "unknown"}</code>
+            </p>
+            <p>
+              Last successful sign-in:{" "}
+              {connection.lastRefreshAt ? new Date(connection.lastRefreshAt).toLocaleString() : "never"}
+              {" · "}Last successful availability check:{" "}
+              {connection.lastFreeBusyAt ? new Date(connection.lastFreeBusyAt).toLocaleString() : "never"}
+            </p>
+            {connection.lastError && (
+              <p style={{ color: "crimson" }}>
+                Last calendar error: {connection.lastError}{" "}
+                {/* eslint-disable-next-line @next/next/no-location-assign-relative-destination -- full-page OAuth redirect */}
+                <button onClick={() => { window.location.href = `/api/orgs/${orgId}/calendar?connect`; }}>
+                  Reconnect Google Calendar
+                </button>
+              </p>
+            )}
+          </div>
+        )}
         <form
           onSubmit={e => {
             e.preventDefault();
@@ -97,6 +136,7 @@ export default function CalendarPage() {
           )}
           <button>Save availability</button>
         </form>
+        </>
       )}
     </main>
   );

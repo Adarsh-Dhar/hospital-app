@@ -2,13 +2,21 @@
 // same instant. Exactly one accept may commit the hold; every other accept
 // must fail and leave zero extra active holds behind.
 //
-// Needs the network app running (:4003) with DATABASE_URL set, plus
+// Needs the network app running with DATABASE_URL set, plus
 // NETWORK_SESSION_SECRET (same as test-network.js).
 //   node --env-file-if-exists=.env test-concurrent.js
+//
+// NETWORK_URLS (comma-separated) points at one or more app instances sharing
+// the same database. With several URLs the simultaneous accepts are spread
+// across processes, which exercises the cross-process agent-state lock —
+// e.g. NETWORK_URLS=http://localhost:4003,http://localhost:4013
 const assert = require('assert');
 const crypto = require('crypto');
 
-const NET = 'http://localhost:4003';
+const NETS = (process.env.NETWORK_URLS || 'http://localhost:4003')
+  .split(',').map(s => s.trim()).filter(Boolean);
+const NET = NETS[0];
+if (NETS.length > 1) console.log(`spreading racing accepts over ${NETS.length} instances: ${NETS.join(', ')}`);
 const TEST_RUN_ID = process.env.TEST_RUN_ID || `run-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`;
 const RACING = Number(process.env.RACING || 8);
 
@@ -26,6 +34,9 @@ const call = async (url, c, body, method) => {
   return { status: r.status, body: await r.json().catch(() => ({})) };
 };
 const api = (org, c, path, body, method) => call(`${NET}/api/orgs/${org}${path}`, c, body, method);
+// Accepts are the racing mutation: send each to a different instance when
+// several are configured so two processes truly contend for one bed.
+const apiOn = (net, org, c, path, body, method) => call(`${net}/api/orgs/${org}${path}`, c, body, method);
 const ok = (r, what) => assert.equal(r.status, 200, `${what}: ${r.status} ${JSON.stringify(r.body)}`);
 
 async function register(email, name, domain) {
@@ -109,8 +120,8 @@ async function verify(id) {
   }
 
   const accepts = await Promise.all(
-    transferIds.map(id =>
-      api(dId, dClin, '/transfers', {
+    transferIds.map((id, i) =>
+      apiOn(NETS[i % NETS.length], dId, dClin, '/transfers', {
         action: 'accept', id, specialistConfirmed: true,
       })),
   );

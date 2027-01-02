@@ -1,6 +1,6 @@
 import type { Transfer } from "@referralpass/protocol/receiver";
 import type { ReferrerTransfer } from "@referralpass/protocol/referrer";
-import { hospital, partnerReceivers } from "@/lib/agents";
+import { hospital, partnerReceivers, withAgentLock } from "@/lib/agents";
 import { Denied, member } from "@/lib/auth";
 import type { Membership, Org } from "@/lib/store";
 import { coordinationEvent } from "@/lib/calendar";
@@ -130,49 +130,53 @@ export const POST = route<{ orgId: string }>(async (req, { orgId }, body) => {
     if (action === "request" && org.status === "pending_verification") {
       throw new Denied("hospital is pending verification");
     }
-    const h = await hospital(orgId, { allowPending: true });
     const id = String(body.id ?? "");
     const s = await scopeStructure(orgId);
     const sendMs = memberships.filter(m => (SEND as readonly string[]).includes(m.role));
 
-    if (action === "request") {
-      // Record which unit the patient is leaving from so unit-scoped staff
-      // only see their own referrals. Hospital-wide senders may name a unit;
-      // a sender scoped to exactly one unit defaults to it.
-      let fromNodeId: string | undefined;
-      const wanted = body.unitNodeId ? String(body.unitNodeId) : undefined;
-      if (wanted) {
-        if (!s || !sendMs.some(m => !m.nodeId || covers(s, m.nodeId!, wanted))) {
-          throw new Denied("outside your unit");
+    // Every referral mutation runs under the per-org agent-state lock: the
+    // latest ledger is reloaded, the operation applied, and all persistence
+    // awaited before the response — across every app instance.
+    return withAgentLock(orgId, async h => {
+      if (action === "request") {
+        // Record which unit the patient is leaving from so unit-scoped staff
+        // only see their own referrals. Hospital-wide senders may name a unit;
+        // a sender scoped to exactly one unit defaults to it.
+        let fromNodeId: string | undefined;
+        const wanted = body.unitNodeId ? String(body.unitNodeId) : undefined;
+        if (wanted) {
+          if (!s || !sendMs.some(m => !m.nodeId || covers(s, m.nodeId!, wanted))) {
+            throw new Denied("outside your unit");
+          }
+          fromNodeId = wanted;
+        } else if (!sendMs.some(m => !m.nodeId)) {
+          const scoped = [...new Set(sendMs.map(m => m.nodeId).filter((x): x is string => !!x))];
+          if (scoped.length === 1) fromNodeId = scoped[0];
+          else throw new Denied("specify which unit the patient is leaving from");
         }
-        fromNodeId = wanted;
-      } else if (!sendMs.some(m => !m.nodeId)) {
-        const scoped = [...new Set(sendMs.map(m => m.nodeId).filter((x): x is string => !!x))];
-        if (scoped.length === 1) fromNodeId = scoped[0];
-        else throw new Denied("specify which unit the patient is leaving from");
+        return h.refer.requestTransfer({
+          receiver: body.receiver,
+          patientRef: body.patientRef,
+          approvedBy: email,
+          service: body.service,
+          bed: body.bed,
+          urgency: body.urgency,
+          consentRef: body.consentRef,
+          report: body.report,
+          requires: Array.isArray(body.requires) ? body.requires.map(String) : undefined,
+          window: body.window,
+          fromNodeId,
+        });
       }
-      return h.refer.requestTransfer({
-        receiver: body.receiver,
-        patientRef: body.patientRef,
-        approvedBy: email,
-        service: body.service,
-        bed: body.bed,
-        urgency: body.urgency,
-        consentRef: body.consentRef,
-        report: body.report,
-        requires: Array.isArray(body.requires) ? body.requires.map(String) : undefined,
-        window: body.window,
-        fromNodeId,
-      });
-    }
 
-    // Updates to an existing referral are limited to its source unit.
-    const t = h.refer.getTransfer(id);
-    if (!outgoingVisible(t, sendMs, s)) throw new Denied("outside your unit");
-    if (action === "info") return h.refer.sendInfo(id, String(body.consentRef ?? ""), String(body.report ?? ""));
-    if (action === "eta") return h.refer.sendEta(id, Number(body.etaMinutes));
-    if (action === "cancel") return h.refer.cancelTransfer(id, String(body.reason ?? ""));
-    return h.refer.depart(id, Number(body.etaMinutes));
+      // Updates to an existing referral are limited to its source unit.
+      const t = h.refer.getTransfer(id);
+      if (!outgoingVisible(t, sendMs, s)) throw new Denied("outside your unit");
+      if (action === "info") return h.refer.sendInfo(id, String(body.consentRef ?? ""), String(body.report ?? ""));
+      if (action === "eta") return h.refer.sendEta(id, Number(body.etaMinutes));
+      if (action === "cancel") return h.refer.cancelTransfer(id, String(body.reason ?? ""));
+      return h.refer.depart(id, Number(body.etaMinutes));
+    }, { allowPending: true });
   }
 
   // Incoming referral decisions (this hospital is the receiver). Recording
@@ -180,25 +184,27 @@ export const POST = route<{ orgId: string }>(async (req, { orgId }, body) => {
   // suspended: it changes no capacity, it records what physically happened.
   const care = action === "arrive" || action === "handover";
   const { email, org, memberships } = await member(req, orgId, ["clinician"], { write: !care });
-  const h = await hospital(orgId, { allowPending: true });
   const id = text(body.id, "id");
   const ms = memberships.filter(m => m.role === "clinician");
-  if (ms.every(m => m.nodeId)) {
-    const s = await published(storeFor(orgId));
-    if (!visible(h.receive.getTransfer(id), ms, s)) throw new Denied("outside your unit");
-    if (body.bedId) {
-      const node = s?.beds.find(b => b.id === body.bedId)?.nodeId;
-      if (!node || !ms.some(m => covers(s!, m.nodeId!, node))) throw new Denied("bed is outside your unit");
-    } else if (action === "accept") throw new Denied("choose a bed in your unit");
-  }
-  const t = await h.receive.decide(
-    id,
-    action,
-    email,
-    String(body.reason ?? ""),
-    body.specialistConfirmed === true,
-    body.bedId ? String(body.bedId) : undefined,
-  );
+  // Same lock as the /a2a path: reload, decide, persist, acknowledge.
+  const t = await withAgentLock(orgId, async h => {
+    if (ms.every(m => m.nodeId)) {
+      const s = await published(storeFor(orgId));
+      if (!visible(h.receive.getTransfer(id), ms, s)) throw new Denied("outside your unit");
+      if (body.bedId) {
+        const node = s?.beds.find(b => b.id === body.bedId)?.nodeId;
+        if (!node || !ms.some(m => covers(s!, m.nodeId!, node))) throw new Denied("bed is outside your unit");
+      } else if (action === "accept") throw new Denied("choose a bed in your unit");
+    }
+    return h.receive.decide(
+      id,
+      action,
+      email,
+      String(body.reason ?? ""),
+      body.specialistConfirmed === true,
+      body.bedId ? String(body.bedId) : undefined,
+    );
+  }, { allowPending: true });
   // Best effort: a Calendar outage must not undo a clinical decision.
   if (action === "accept") await coordinationEvent(org as Org, id).catch(e => console.log("[calendar]", (e as Error).message));
   return { ok: true, status: t.status };

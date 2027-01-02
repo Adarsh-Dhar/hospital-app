@@ -58,6 +58,10 @@ export interface AgentContext {
   publicKey: string;
   manifest: AgentManifest;
   save(): void;
+  // Resolves once every persistence write queued by save() has settled.
+  // Rejects with the first write failure so callers can refuse to
+  // acknowledge state that is not yet durable.
+  flush(): Promise<void>;
   log(event: string, detail?: Json): void;
   intact(): boolean;
   sign(to: string, type: string, body: Json, re?: string): SignedMessage;
@@ -73,10 +77,11 @@ export interface CreateAgentOptions {
   // Preloaded state (e.g. from a database). When given it replaces both the
   // state.json file and `init`; pair it with `onSave` for durable persistence.
   state?: AgentState;
-  // Called on every save() instead of writing state.json. Implementations
-  // should persist asynchronously; the in-memory state remains authoritative
-  // for the process lifetime.
-  onSave?: (state: AgentState) => void;
+  // Called on every save() instead of writing state.json. May return a
+  // Promise; the write is tracked so flush() can await it and surface
+  // failures. The in-memory state remains authoritative for the process
+  // lifetime.
+  onSave?: (state: AgentState) => void | Promise<void>;
   // Called for every inbound signed message that passes verification, before
   // dispatch. Used to mirror the message inbox into durable storage; the
   // receiver's nonce check remains the replay guard.
@@ -121,11 +126,55 @@ export function createAgent(opts: CreateAgentOptions): AgentContext {
 
   const url = env.PUBLIC_URL || `http://localhost:${opts.port}`;
 
+  // Persistence writes queued by save(), tracked so flush() can await them.
+  // A rejected write never blocks later saves: each promise settles on its
+  // own and flush() reports the first failure after everything has drained.
+  const pending = new Set<Promise<void>>();
   const save = () => {
-    if (opts.onSave) opts.onSave(state);
-    else fs.writeFileSync(sf, JSON.stringify(state, null, 1));
+    if (opts.onSave) {
+      // Snapshot: the write may execute after later mutations, so it must
+      // see the state as of this save, not the live object.
+      const snapshot = JSON.parse(JSON.stringify(state)) as AgentState;
+      let p: Promise<void>;
+      try {
+        p = Promise.resolve(opts.onSave(snapshot));
+      } catch (e) {
+        p = Promise.reject(e);
+      }
+      pending.add(p);
+      const done = () => pending.delete(p);
+      p.then(done, done);
+      // Errors are reported through flush(); keep the rejection handled so a
+      // save outside a flush()ing request cannot crash the process.
+      p.catch(() => {});
+    } else {
+      fs.writeFileSync(sf, JSON.stringify(state, null, 1));
+    }
   };
+  const flush = async () => {
+    const errors: unknown[] = [];
+    for (;;) {
+      if (!pending.size) break;
+      const results = await Promise.allSettled([...pending]);
+      for (const r of results) if (r.status === "rejected") errors.push(r.reason);
+    }
+    if (errors.length) throw errors[0];
+  };
+  // Canonical JSON for hashing: Postgres jsonb (agent_states.state) does not
+  // preserve object key order, so a plain JSON.stringify of `detail` would
+  // produce a different hash after a restart and break intact() verification.
+  // Sorting keys recursively makes the hash stable across storage round-trips.
+  const canon = (v: unknown): string =>
+    JSON.stringify(v, (_k, val) =>
+      val && typeof val === "object" && !Array.isArray(val)
+        ? Object.fromEntries(Object.keys(val as Record<string, unknown>).sort().map(k => [k, (val as Record<string, unknown>)[k]]))
+        : val);
   const hash = (e: AuditEntry) =>
+    crypto.createHash("sha256").update(canon([e.at, e.event, e.detail, e.prev])).digest("hex");
+  // Entries written before canonical hashing used plain JSON.stringify.
+  // intact() accepts either so chains that straddle the upgrade still verify;
+  // new entries are always canonical.
+  const hashLegacy = (e: AuditEntry) =>
     crypto.createHash("sha256").update(JSON.stringify([e.at, e.event, e.detail, e.prev])).digest("hex");
   const log = (event: string, detail: Json = {}) => {
     const e: AuditEntry = {
@@ -140,7 +189,9 @@ export function createAgent(opts: CreateAgentOptions): AgentContext {
     save();
   };
   const intact = () =>
-    state.audit.every((e, i) => e.hash === hash(e) && e.prev === (i ? state.audit[i - 1].hash : ""));
+    state.audit.every((e, i) =>
+      (e.hash === hash(e) || e.hash === hashLegacy(e)) &&
+      e.prev === (i ? state.audit[i - 1].hash : ""));
 
   const sign = (to: string, type: string, body: Json, re = ""): SignedMessage => {
     const m = { from: url, to, type, body, at: Date.now(), nonce: crypto.randomUUID(), re };
@@ -195,6 +246,7 @@ export function createAgent(opts: CreateAgentOptions): AgentContext {
     publicKey,
     manifest: opts.manifest,
     save,
+    flush,
     log,
     intact,
     sign,

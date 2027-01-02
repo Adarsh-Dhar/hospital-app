@@ -65,18 +65,39 @@ async function cleanupPg() {
       return;
     }
     for (const o of orgs) {
-      await client.query("BEGIN");
-      try {
-        for (const t of tables) {
-          if (t === "organisations") continue;
-          await client.query(`DELETE FROM "${t}" WHERE org_id = $1`, [o.id]);
+      // The app may hold row locks on this org's rows (holds, agent state)
+      // while workers retry; a deadlock or lock timeout is transient, so
+      // retry a few times before declaring the org undeletable.
+      let done = false;
+      for (let attempt = 1; attempt <= 10 && !done; attempt++) {
+        await client.query("BEGIN");
+        try {
+          // Lock the org row first: child inserts (e.g. message_inbox from a
+          // still-running worker) take FOR KEY SHARE on the parent, so they
+          // block until COMMIT and then fail the FK check instead of racing
+          // our DELETE and aborting the whole cleanup.
+          await client.query("SELECT id FROM organisations WHERE id = $1 FOR UPDATE", [o.id]);
+          for (const t of tables) {
+            if (t === "organisations") continue;
+            await client.query(`DELETE FROM "${t}" WHERE org_id = $1`, [o.id]);
+          }
+          await client.query("DELETE FROM organisations WHERE id = $1", [o.id]);
+          await client.query("COMMIT");
+          done = true;
+        } catch (e) {
+          await client.query("ROLLBACK").catch(() => {});
+          if (attempt === 10 || !/deadlock|lock timeout/i.test(e.message)) {
+            console.error(`  FAILED ${o.id}: ${e.message}`);
+            break;
+          }
+          await new Promise(r => setTimeout(r, 1000 * attempt));
         }
-        await client.query("DELETE FROM organisations WHERE id = $1", [o.id]);
-        await client.query("COMMIT");
+      }
+      if (done) {
+        // Database rows are gone; now remove the org's local data dir
+        // (agent keys, legacy state.json). Only after the delete committed.
+        fs.rmSync(path.join(DATA, "orgs", o.id), { recursive: true, force: true });
         console.log(`  deleted ${o.id}`);
-      } catch (e) {
-        await client.query("ROLLBACK");
-        console.error(`  FAILED ${o.id}: ${e.message}`);
       }
     }
   } finally {

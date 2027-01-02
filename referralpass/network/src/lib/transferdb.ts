@@ -16,13 +16,28 @@ import { q, tx } from "./db";
 
 interface AgentStateRow { state: AgentState }
 
-// Serialised write queues, one per org.
-const queues = new Map<string, Promise<void>>();
+// Serialised write queues, one per org. `tails` is the never-rejecting chain
+// tail that keeps later writes running after a failure; `pending` tracks the
+// individual write promises so flushAgentState() can await them and report
+// errors to callers.
+const tails = new Map<string, Promise<void>>();
+const pending = new Map<string, Set<Promise<void>>>();
 
-function enqueue(orgId: string, fn: () => Promise<void>): void {
-  const prev = queues.get(orgId) ?? Promise.resolve();
-  const next = prev.then(fn, fn).catch(e => console.error(`[agent-state] ${orgId} persist failed:`, (e as Error).message));
-  queues.set(orgId, next);
+// Returns a promise for THIS write: it resolves when the write commits and
+// rejects when it fails, so callers (agent.flush -> API routes) can refuse
+// to acknowledge state that is not durable. The chain itself never breaks —
+// the next queued write runs regardless of this one's outcome.
+function enqueue(orgId: string, fn: () => Promise<void>): Promise<void> {
+  const prev = tails.get(orgId) ?? Promise.resolve();
+  const next = prev.then(fn, fn);
+  next.catch(e => console.error(`[agent-state] ${orgId} persist failed:`, (e as Error).message));
+  let set = pending.get(orgId);
+  if (!set) pending.set(orgId, (set = new Set()));
+  set.add(next);
+  const done = () => set.delete(next);
+  next.then(done, done);
+  tails.set(orgId, next.then(() => undefined, () => undefined));
+  return next;
 }
 
 // ---------------------------------------------------------------------------
@@ -49,7 +64,8 @@ export async function loadAgentState(orgId: string): Promise<AgentState | null> 
       legacy.transfers ??= {};
       legacy.audit ??= [];
       legacy.seen ??= {};
-      enqueue(orgId, () => persistAgentState(orgId, legacy));
+      enqueue(orgId, () => persistAgentState(orgId, legacy))
+        .catch(() => { /* already logged by enqueue; migration retry next read */ });
       return legacy;
     }
   } catch { /* no legacy file */ }
@@ -82,7 +98,7 @@ const asTransfer = (t: Json): {
 
 export function persistAgentState(orgId: string, state: AgentState): Promise<void> {
   if (!dbEnabled()) return Promise.resolve();
-  enqueue(orgId, async () => {
+  return enqueue(orgId, async () => {
     const transfers = Object.values(state.transfers ?? {}) as Json[];
     const audit = (state.audit ?? []) as AuditEntry[];
     const seen = Object.entries(state.seen ?? {}) as [string, number][];
@@ -144,7 +160,6 @@ export function persistAgentState(orgId: string, state: AgentState): Promise<voi
       }
     });
   });
-  return queues.get(orgId) ?? Promise.resolve();
 }
 
 // Mirror one verified inbound message into message_inbox. The (org_id, nonce)
@@ -152,16 +167,41 @@ export function persistAgentState(orgId: string, state: AgentState): Promise<voi
 // by the receiver's nonce check, and a duplicate insert is a no-op anyway.
 export function recordInboxMessage(orgId: string, nonce: string, transferId: string, msgType: string): void {
   if (!dbEnabled() || !nonce) return;
+  // The inbox mirror is best-effort: the nonce replay guard in agent state is
+  // the authoritative check, so a failed mirror write is logged, not thrown.
   enqueue(orgId, async () => {
     await q(
       `INSERT INTO message_inbox(org_id, nonce, transfer_id, msg_type) VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING`,
       [orgId, nonce, transferId || null, msgType],
     );
-  });
+  }).catch(() => { /* logged by enqueue */ });
 }
 
-// Flush pending writes — used by tests and graceful shutdown paths.
+// Replace the contents of a live AgentState object with the latest persisted
+// snapshot, in place so existing references (the agent's closures) stay valid.
+// Used under the per-org state lock so a process never mutates a stale copy.
+export async function reloadAgentState(orgId: string, state: AgentState): Promise<void> {
+  if (!dbEnabled()) return;
+  const fresh = await loadAgentState(orgId);
+  if (!fresh) return;
+  for (const k of Object.keys(state)) delete state[k];
+  Object.assign(state, fresh);
+}
+
+// Wait for every queued write (one org, or all) to settle, then throw the
+// first failure if any write was rejected. Used by tests and graceful
+// shutdown; request paths should prefer agent.flush() which is scoped to the
+// saves issued by that request's mutations.
 export async function flushAgentState(orgId?: string): Promise<void> {
-  const ids = orgId ? [orgId] : [...queues.keys()];
-  await Promise.all(ids.map(id => queues.get(id)));
+  const ids = orgId ? [orgId] : [...new Set([...tails.keys(), ...pending.keys()])];
+  const errors: unknown[] = [];
+  for (const id of ids) {
+    for (;;) {
+      const set = pending.get(id);
+      if (!set || !set.size) break;
+      const results = await Promise.allSettled([...set]);
+      for (const r of results) if (r.status === "rejected") errors.push(r.reason);
+    }
+  }
+  if (errors.length) throw errors[0];
 }

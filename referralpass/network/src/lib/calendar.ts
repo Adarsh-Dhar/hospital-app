@@ -2,13 +2,17 @@
 // coordination only; it never changes or proves bed capacity.
 import crypto from "node:crypto";
 import { BASE, saveOrg, type Org } from "./store";
+import { patchCalendarConnection } from "./v2db";
 
+// Endpoints are env-overridable so tests can point at a mock Google server;
+// production defaults are the real Google endpoints.
 const SCOPES = [
   "https://www.googleapis.com/auth/calendar.calendarlist.readonly",
   "https://www.googleapis.com/auth/calendar.events.freebusy",
   "https://www.googleapis.com/auth/calendar.app.created",
 ].join(" ");
-const API = "https://www.googleapis.com/calendar/v3";
+const API = () => process.env.GOOGLE_CALENDAR_API || "https://www.googleapis.com/calendar/v3";
+const TOKEN_URL = () => process.env.GOOGLE_TOKEN_URL || "https://oauth2.googleapis.com/token";
 const REDIRECT = `${BASE}/api/calendar/callback`;
 
 function env(name: string): string {
@@ -49,29 +53,42 @@ export function consentUrl(orgId: string, email: string): string {
 }
 
 async function token(params: Record<string, string>) {
-  const r = await fetch("https://oauth2.googleapis.com/token", {
+  const r = await fetch(TOKEN_URL(), {
     method: "POST",
     body: new URLSearchParams({ client_id: env("GOOGLE_CLIENT_ID"), client_secret: env("GOOGLE_CLIENT_SECRET"), ...params }),
     signal: AbortSignal.timeout(10000),
   });
-  const j = (await r.json()) as { access_token?: string; refresh_token?: string; error?: string };
+  const j = (await r.json()) as { access_token?: string; refresh_token?: string; scope?: string; error?: string };
   if (!r.ok || !j.access_token) throw new Error(j.error || "Google token request failed");
   return j;
 }
 
 export const exchange = (code: string) => token({ grant_type: "authorization_code", code, redirect_uri: REDIRECT });
 
+// Diagnostics are best-effort bookkeeping for the settings page; a failed
+// write must never break a calendar operation. Tokens are never recorded.
+const note = (org: Org, patch: Parameters<typeof patchCalendarConnection>[2]) =>
+  patchCalendarConnection(org.id, "google", patch).catch(() => {});
+
 async function call<T>(org: Org, path: string, body?: unknown): Promise<T> {
   if (!org.calendar) throw new Error("calendar is not connected");
-  const { access_token } = await token({ grant_type: "refresh_token", refresh_token: open(org.calendar.refreshToken) });
-  const r = await fetch(API + path, {
-    method: body ? "POST" : "GET",
-    headers: { authorization: `Bearer ${access_token}`, "content-type": "application/json" },
-    body: body ? JSON.stringify(body) : undefined,
-    signal: AbortSignal.timeout(10000),
-  });
-  if (!r.ok) throw new Error(`Google Calendar error ${r.status}`);
-  return (await r.json()) as T;
+  try {
+    const t = await token({ grant_type: "refresh_token", refresh_token: open(org.calendar.refreshToken) });
+    await note(org, { lastRefreshAt: Date.now(), scopes: t.scope, lastError: null });
+    const r = await fetch(API() + path, {
+      method: body ? "POST" : "GET",
+      headers: { authorization: `Bearer ${t.access_token}`, "content-type": "application/json" },
+      body: body ? JSON.stringify(body) : undefined,
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!r.ok) throw new Error(`Google Calendar error ${r.status}`);
+    const out = (await r.json()) as T;
+    if (path === "/freeBusy") await note(org, { lastFreeBusyAt: Date.now() });
+    return out;
+  } catch (e) {
+    await note(org, { lastError: (e as Error).message });
+    throw e;
+  }
 }
 
 export const listCalendars = (org: Org) =>

@@ -391,11 +391,14 @@ const findTransfer = async (org, c, id) =>
   const kv = t => kp.find(p => p.type === t)?.value ?? '';
   const dayNames = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
   const tzMins = (Number(kv('hour')) % 24) * 60 + Number(kv('minute'));
-  const tzDay = dayNames[kv('weekday')];
   const wrap = (m) => ((m % 1440) + 1440) % 1440;
+  // All weekdays listed: the ±30min window may straddle midnight, and the
+  // overnight-window rule assigns the early-morning side to the previous
+  // day's entry — listing only tzDay would leave "now" uncovered when the
+  // Kiritimati clock is just past midnight.
   await addOff(tzUnit.id, {
     service: 'dermatology',
-    hours: { days: [tzDay], open: wrap(tzMins - 30), close: wrap(tzMins + 30) },
+    hours: { days: [0, 1, 2, 3, 4, 5, 6], open: wrap(tzMins - 30), close: wrap(tzMins + 30) },
   });
 
   // Unit for multi-team specialty coverage: two ortho teams, only one of
