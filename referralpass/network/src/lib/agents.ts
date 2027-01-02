@@ -118,7 +118,7 @@ export async function capabilities(orgId: string) {
   const services = s ? hospitalServices(s, resolve) : org.services;
   return {
     services,
-    bedCategories: s ? catsOf(s) : [],
+    bedCategories: s ? catsOf(s, resolve) : [],
     serviceCapabilities: s ? await serviceCapabilities(orgId, s) : {},
     schemaVersion: PROTOCOL_SCHEMA_VERSION,
   };

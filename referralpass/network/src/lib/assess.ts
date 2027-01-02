@@ -12,7 +12,7 @@ import {
   shifts,
   teams,
 } from "./v2db";
-import { covers, descendants, nodePath, pathOf, servicesAt } from "./structure";
+import { bedsUnder, covers, descendants, nodePath, pathOf, servicesAt } from "./structure";
 import { published, storeFor } from "./structure-store";
 import type {
   Bed,
@@ -59,7 +59,14 @@ function openAt(hours: Hours | undefined, at: number): boolean {
   if (!hours || hours === "always") return true;
   const d = new Date(at);
   const mins = d.getHours() * 60 + d.getMinutes();
-  return hours.days.includes(d.getDay()) && mins >= hours.open && mins < hours.close;
+  if (hours.close > hours.open) {
+    return hours.days.includes(d.getDay()) && mins >= hours.open && mins < hours.close;
+  }
+  // Overnight window (close earlier than open): the evening side belongs to
+  // the listed day, the early-morning side to the day before it.
+  if (mins >= hours.open) return hours.days.includes(d.getDay());
+  if (mins < hours.close) return hours.days.includes(new Date(at - 864e5).getDay());
+  return false;
 }
 
 const resourceMode = (r: Resource) =>
@@ -152,7 +159,8 @@ export async function assess(
   for (const bed of s.beds) {
     if (!bed.active || !activePath(bed.nodeId)) continue;
     const type = s.bedTypes.find(t => t.id === bed.bedTypeId);
-    if (!type || type.category !== bedCategory) continue;
+    // Local bed categories match under their core parent.
+    if (!type || resolve(type.category) !== resolve(bedCategory)) continue;
     if (!servicesAt(s, bed.nodeId).map(resolve).includes(service)) continue;
     serviceSeen = true;
     const caps = new Set(bed.capabilities ?? []);
@@ -222,16 +230,19 @@ export async function assess(
         missing.push(rs.length ? `${typeCode} (not usable)` : typeCode);
         continue;
       }
-      ids.push(...usable.map(r => r.id));
+      // One patient commits one unit of each required resource — holding
+      // every matching resource would overstate the reservation.
+      ids.push(usable[0].id);
     }
-    return { ok: !missing.length, ids, stale, missing };
+    return { ok: !missing.length, ids: [...new Set(ids)], stale, missing };
   };
 
   const onCallOk = (c: Candidate): boolean => {
     const specialty = c.offering?.needsTeam;
     if (!specialty) return true;
+    // A team with no unit list is hospital-wide and covers every unit.
     const team = teamList.find(t =>
-      t.specialty === specialty && t.nodeIds.some(nid => covers(s, nid, c.offering!.nodeId)),
+      t.specialty === specialty && (t.nodeIds.length === 0 || t.nodeIds.some(nid => covers(s, nid, c.offering!.nodeId))),
     );
     return !!team && callList.some(o =>
       o.teamId === team.id && o.fromAt <= at && at < o.toAt && team.members.includes(o.member),
@@ -279,24 +290,38 @@ export async function assess(
     push("on_call", covered, covered ? `${specialty} on call` : `no ${specialty} specialist on call`, !covered);
   }
 
-  // ---- Check 5: nurse staffing is advisory (warning first, block later) ---
+  // ---- Check 5: nurse staffing — no nurses blocks; an insufficient ratio
+  // only makes the assessment unconfirmed. Occupied and held beds count
+  // against the ratio alongside this patient. ------------------------------
   const hour = new Date(at).getHours();
   const shiftName = hour >= 7 && hour < 19 ? "day" : "night";
   for (const nodeId of new Set(options.map(o => o.nodeId))) {
     const shift = shiftList.find(x => x.nodeId === nodeId && x.shift === shiftName);
     if (!shift) {
       push("staffing", true, `no ${shiftName} staffing data — unverified`, false);
-    } else {
-      push("staffing", shift.nurses > 0, `${shift.nurses} nurses on ${shiftName} shift (max ratio ${shift.maxRatio}:1)`, shift.nurses <= 0);
+      continue;
     }
+    push("staffing", shift.nurses > 0, `${shift.nurses} nurses on ${shiftName} shift (max ratio ${shift.maxRatio}:1)`, shift.nurses <= 0);
+    const committed = bedsUnder(s, nodeId)
+      .filter(b => held.has(b.id) || data.bedStatus[b.id]?.status === "occupied").length;
+    const needed = committed + 1;
+    const capacity = shift.nurses * shift.maxRatio;
+    push(
+      "staffing",
+      needed <= capacity,
+      `${committed} occupied/held + this patient = ${needed} vs ${shift.nurses} nurses × ${shift.maxRatio}:1`,
+      false,
+    );
   }
 
-  // ---- Check 6: freshness -------------------------------------------------
+  // ---- Check 6: freshness — only the resources this request actually
+  // needs; an unrelated stale resource must not poison the assessment. -----
   if (anyStale) push("freshness", false, "some live status is stale or unconfirmed", false);
-  if ((s.resources ?? []).some(r => {
-    const st = stateByResource.get(r.id);
+  const neededResourceIds = new Set(options.flatMap(o => o.resourceIds));
+  if ([...neededResourceIds].some(id => {
+    const st = stateByResource.get(id);
     return st && !fresh(st.updatedAt);
-  })) push("freshness", false, "some resource state is stale", false);
+  })) push("freshness", false, "a required resource state is stale", false);
 
   const hardFail = reasons.some(r => r.hard && !r.ok);
   const softFail = reasons.some(r => !r.ok);

@@ -39,6 +39,7 @@ function activePath(s: Structure, nodeId: string): boolean {
 // drops hold rows whose transfer is no longer holding.
 async function reconcile(orgId: string, agent: AgentContext): Promise<void> {
   const live = new Set<string>();
+  const arrived = new Set<string>();
   for (const t of Object.values(agent.state.transfers) as Transfer[]) {
     if (t.direction === "out") continue;
     const status =
@@ -46,10 +47,24 @@ async function reconcile(orgId: string, agent: AgentContext): Promise<void> {
         ? "expired"
         : t.status;
     if (ACTIVE_HOLD.includes(String(status))) live.add(t.id);
+    else if (status === "arrived") arrived.add(t.id);
   }
   const active = await holds(orgId);
-  const stale = new Set(active.filter(h => !live.has(h.transferId)).map(h => h.transferId));
-  for (const id of stale) await releaseHolds(orgId, id);
+  const releaseAll = new Set<string>();
+  const releaseBeds = new Set<string>();
+  for (const h of active) {
+    if (live.has(h.transferId)) continue;
+    // An arrived patient still uses their resources (a ventilator is not
+    // freed at the door); those holds last until hand-over. Bed holds are
+    // already converted to occupancy, so any leftover bed hold is dropped.
+    if (arrived.has(h.transferId)) {
+      if (h.kind === "bed") releaseBeds.add(h.transferId);
+      continue;
+    }
+    releaseAll.add(h.transferId);
+  }
+  for (const id of releaseAll) await releaseHolds(orgId, id);
+  for (const id of releaseBeds) await releaseHolds(orgId, id, "bed");
 }
 
 function legacyHeldBedIds(agent: AgentContext): Set<string> {
@@ -99,8 +114,8 @@ export function bedCapacity(agent: AgentContext, orgId: string): CapacityProvide
 
     async reserve(t, choice) {
       await reconcile(orgId, agent);
-      // Re-accepting replaces this transfer's previous holds.
-      await releaseHolds(orgId, t.id);
+      // Re-accepting replaces this transfer's previous holds inside
+      // reserveHolds' transaction, so a failed reassignment keeps them.
       const a = await assessFor(orgId, t);
       const pick = choice
         ? a.options.find(o => o.bedId === choice)

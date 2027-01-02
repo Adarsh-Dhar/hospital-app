@@ -4,7 +4,7 @@ import { route } from "@/lib/http";
 import { primeBedStatus } from "@/lib/beds";
 import { publish, hospitalServices } from "@/lib/structure";
 import { storeFor } from "@/lib/structure-store";
-import { codeResolver, heldBedIds } from "@/lib/v2db";
+import { codeResolver, heldBedIds, checkKnownCodes } from "@/lib/v2db";
 import { saveOrg, getOrg } from "@/lib/store";
 
 const PUBLISHERS = ["owner", "admin"] as const;
@@ -15,6 +15,26 @@ export const POST = route<{ orgId: string }>(async (req, { orgId }, body) => {
   const { email } = await member(req, orgId, [...PUBLISHERS], { write: true, wide: true });
   const store = storeFor(orgId);
   const data = await store.load();
+  // Local catalogue entries can be deleted after a draft references them;
+  // publishing must not ship codes the hospital no longer recognises.
+  const draft = data.draft;
+  if (draft) {
+    await checkKnownCodes(orgId, {
+      services: [
+        ...draft.nodes.flatMap(n => n.serviceCodes),
+        ...(draft.offerings ?? []).map(o => o.service),
+      ],
+      bedCategories: draft.bedTypes.map(t => t.category),
+      resourceTypes: [
+        ...(draft.resources ?? []).flatMap(r => [r.type, r.kind]),
+        ...(draft.offerings ?? []).flatMap(o => o.needsResources ?? []),
+      ].filter((x): x is string => !!x),
+      capabilities: [
+        ...draft.beds.flatMap(b => b.capabilities ?? []),
+        ...(draft.resources ?? []).flatMap(r => r.capabilities ?? []),
+      ],
+    });
+  }
   const h = (await getOrg(orgId)).status === "verified" ? await hospital(orgId) : null;
   const held = new Set([
     ...((h ? await h.receive.receiverView() : { transfers: [] }) as { transfers: { destination?: { bedId?: string }; status: string }[] })

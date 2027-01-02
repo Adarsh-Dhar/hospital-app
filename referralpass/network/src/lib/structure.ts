@@ -40,13 +40,29 @@ const LEVEL: Record<NodeType, number> = {
 
 const id = (p: string) => `${p}-${crypto.randomUUID().slice(0, 8)}`;
 
-// A service code is either a core SERVICE_CODES entry or a hospital-local
-// "local:<slug>" code that maps to a core parent in the catalogue.
+// A code is either a core vocab entry or a hospital-local "local:<slug>"
+// code that maps to a core parent in the catalogue. Whether a local code
+// exists (and under which kind) is checked against the catalogue at the API
+// layer; here we only check the shape so drafts can hold them.
+const isLocalCode = (c: string) => /^local:[a-z0-9][a-z0-9-]{0,60}$/.test(c);
+
 export const isServiceCode = (c: string) =>
-  (SERVICE_CODES as readonly string[]).includes(c) || /^local:[a-z0-9][a-z0-9-]{0,60}$/.test(c);
+  (SERVICE_CODES as readonly string[]).includes(c) || isLocalCode(c);
 
 const isCapabilityCode = (c: string) =>
-  (CAPABILITY_CODES as readonly string[]).includes(c) || /^local:[a-z0-9][a-z0-9-]{0,60}$/.test(c);
+  (CAPABILITY_CODES as readonly string[]).includes(c) || isLocalCode(c);
+
+export const isBedCategoryCode = (c: string) =>
+  (BED_CATEGORIES as readonly string[]).includes(c) || isLocalCode(c);
+
+const isResourceTypeCode = (c: string) =>
+  (RESOURCE_KINDS as readonly string[]).includes(c) || isLocalCode(c);
+
+// Offering resource requirements name a resource type (kind or catalogue
+// resource_type/capability code); service and capability codes stay accepted
+// for backwards compatibility with drafts written before kinds were checked.
+const isResourceRequirement = (c: string) =>
+  isResourceTypeCode(c) || isCapabilityCode(c) || isServiceCode(c);
 
 const cleanHours = (h: unknown): Hours => {
   if (h === "always" || h === undefined || h === null) return "always";
@@ -54,8 +70,13 @@ const cleanHours = (h: unknown): Hours => {
   const days = Array.isArray(o.days) ? [...new Set(o.days.map(Number).filter(d => d >= 0 && d <= 6))] : [];
   const open = Number(o.open);
   const close = Number(o.close);
-  if (!days.length || !Number.isFinite(open) || !Number.isFinite(close) || open < 0 || close > 1440 || close <= open) {
-    throw new Error("invalid hours — need days[], open/close minutes with close after open");
+  // close < open is an overnight window (e.g. 22:00 -> 06:00); close === open
+  // would be a zero- or 24-hour window, which is ambiguous, so it stays invalid.
+  if (
+    !days.length || !Number.isFinite(open) || !Number.isFinite(close) ||
+    open < 0 || open >= 1440 || close < 0 || close > 1440 || close === open
+  ) {
+    throw new Error("invalid hours — need days[], open/close minutes (close may be earlier for overnight windows)");
   }
   return { days, open, close };
 };
@@ -179,9 +200,7 @@ export function addNode(
     name,
     code: input.code?.trim() || undefined,
     displayLabel: input.displayLabel?.trim() || undefined,
-    serviceCodes: [...new Set((input.serviceCodes ?? []).map(String))].filter(c =>
-      (SERVICE_CODES as readonly string[]).includes(c),
-    ),
+    serviceCodes: [...new Set((input.serviceCodes ?? []).map(String))].filter(isServiceCode),
     active: true,
     order: Number.isInteger(input.order) ? Number(input.order) : s.nodes.length,
   };
@@ -208,9 +227,7 @@ export function updateNode(
   if (patch.displayLabel !== undefined) n.displayLabel = patch.displayLabel.trim() || undefined;
   if (patch.order !== undefined && Number.isInteger(patch.order)) n.order = Number(patch.order);
   if (patch.serviceCodes !== undefined) {
-    n.serviceCodes = [...new Set(patch.serviceCodes.map(String))].filter(c =>
-      (SERVICE_CODES as readonly string[]).includes(c),
-    );
+    n.serviceCodes = [...new Set(patch.serviceCodes.map(String))].filter(isServiceCode);
   }
   if (patch.active !== undefined) n.active = Boolean(patch.active);
   if (patch.parentId !== undefined) {
@@ -237,8 +254,8 @@ export function addBedType(
   requireRevision(s, input.revision);
   const label = String(input.label ?? "").trim();
   if (!label || label.length > 120) throw new Error("label is required (max 120 characters)");
-  if (!(BED_CATEGORIES as readonly string[]).includes(input.category)) {
-    throw new Error(`unknown bed category — use one of: ${BED_CATEGORIES.join(", ")}`);
+  if (!isBedCategoryCode(input.category)) {
+    throw new Error(`unknown bed category — use one of: ${BED_CATEGORIES.join(", ")} or a local: catalogue code`);
   }
   const t: BedType = { id: id("bt"), label, category: input.category };
   s.bedTypes.push(t);
@@ -261,8 +278,8 @@ export function updateBedType(
     t.label = label;
   }
   if (patch.category !== undefined) {
-    if (!(BED_CATEGORIES as readonly string[]).includes(patch.category)) {
-      throw new Error(`unknown bed category — use one of: ${BED_CATEGORIES.join(", ")}`);
+    if (!isBedCategoryCode(patch.category)) {
+      throw new Error(`unknown bed category — use one of: ${BED_CATEGORIES.join(", ")} or a local: catalogue code`);
     }
     t.category = patch.category;
   }
@@ -559,11 +576,11 @@ export function validate(s: Structure): string[] {
       cur = cur.parentId ? byId(s.nodes, cur.parentId) : undefined;
     }
     for (const c of n.serviceCodes) {
-      if (!(SERVICE_CODES as readonly string[]).includes(c)) errors.push(`node ${n.id}: unknown service ${c}`);
+      if (!isServiceCode(c)) errors.push(`node ${n.id}: unknown service ${c}`);
     }
   }
   for (const t of s.bedTypes) {
-    if (!(BED_CATEGORIES as readonly string[]).includes(t.category)) {
+    if (!isBedCategoryCode(t.category)) {
       errors.push(`bed type ${t.id}: unknown category ${t.category}`);
     }
   }
@@ -588,7 +605,7 @@ export function validate(s: Structure): string[] {
     if (!nodeIds.has(o.nodeId)) errors.push(`offering ${o.id}: unknown node`);
     if (!isServiceCode(o.service)) errors.push(`offering ${o.id}: unknown service ${o.service}`);
     for (const c of o.needsResources ?? []) {
-      if (!isServiceCode(c) && !isCapabilityCode(c)) errors.push(`offering ${o.id}: unknown resource requirement ${c}`);
+      if (!isResourceRequirement(c)) errors.push(`offering ${o.id}: unknown resource requirement ${c}`);
     }
   }
   if (!s.nodes.length) errors.push("structure has no nodes");
@@ -614,14 +631,16 @@ export function hospitalServices(s: Structure, resolve?: (code: string) => strin
 }
 
 // Bed categories the hospital can actually serve: types used by at least one
-// active bed sitting on an active path.
-export function bedCategories(s: Structure): string[] {
+// active bed sitting on an active path. `resolve` maps local catalogue codes
+// to their core parent so partners only ever see shared codes.
+export function bedCategories(s: Structure, resolve?: (code: string) => string): string[] {
+  const r = resolve ?? ((c: string) => c);
   const usable = new Set(
     s.beds
       .filter(b => b.active && nodePath(s, b.nodeId).every(n => n.active))
       .map(b => b.bedTypeId),
   );
-  return [...new Set(s.bedTypes.filter(t => usable.has(t.id)).map(t => t.category))];
+  return [...new Set(s.bedTypes.filter(t => usable.has(t.id)).map(t => r(t.category)))];
 }
 
 // ---------------------------------------------------------------------------

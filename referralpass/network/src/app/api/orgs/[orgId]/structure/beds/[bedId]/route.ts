@@ -2,6 +2,7 @@ import { member } from "@/lib/auth";
 import { route } from "@/lib/http";
 import { updateBed } from "@/lib/structure";
 import { storeFor } from "@/lib/structure-store";
+import { checkKnownCodes } from "@/lib/v2db";
 
 const EDITORS = ["owner", "admin", "structure_manager"] as const;
 type P = { orgId: string; bedId: string };
@@ -16,6 +17,9 @@ export const PATCH = route<P>(async (req, { orgId, bedId }, body) => {
     nodeId: current?.nodeId,
   });
   if (body.nodeId) await member(req, orgId, [...EDITORS], { write: true, nodeId: String(body.nodeId) });
+  if (body.capabilities !== undefined) {
+    await checkKnownCodes(orgId, { capabilities: Array.isArray(body.capabilities) ? body.capabilities.map(String) : [] });
+  }
   const store = storeFor(orgId);
   const data = await store.load();
   const bed = updateBed(data, bedId, {

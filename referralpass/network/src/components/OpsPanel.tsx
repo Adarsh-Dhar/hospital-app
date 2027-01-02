@@ -13,6 +13,7 @@ type Ops = {
   shifts: { nodeId: string; shift: string; nurses: number; maxRatio: number }[];
   holds: { id: string; transferId: string; kind: string; refId: string; expiresAt: number }[];
   audit: { seq: number; at: number; actor: string; action: string }[];
+  members: { email: string; roles: string[] }[];
 };
 
 const input = { marginRight: "0.3rem" } as const;
@@ -88,7 +89,7 @@ export function OpsPanel(props: { orgId: string; nodes: Node[]; resources: Resou
         ))}
         {!ops.teams.length && <li>None yet</li>}
       </ul>
-      <TeamForm nodes={nodes} teams={ops.teams} act={act} />
+      <TeamForm nodes={nodes} teams={ops.teams} members={ops.members} act={act} />
       <ul>
         {ops.onCall.map(o => (
           <li key={o.id}>
@@ -138,31 +139,43 @@ export function OpsPanel(props: { orgId: string; nodes: Node[]; resources: Resou
   );
 }
 
-function TeamForm(props: { nodes: Node[]; teams: Ops["teams"]; act: (b: Record<string, unknown>) => Promise<unknown> }) {
-  const { nodes, teams, act } = props;
-  const [f, setF] = useState({ id: "", specialty: "", nodeId: "", members: "" });
+function TeamForm(props: { nodes: Node[]; teams: Ops["teams"]; members: Ops["members"]; act: (b: Record<string, unknown>) => Promise<unknown> }) {
+  const { nodes, teams, members, act } = props;
+  const [f, setF] = useState({ id: "", specialty: "", nodeId: "", members: [] as string[] });
+  const toggle = (email: string) =>
+    setF({ ...f, members: f.members.includes(email) ? f.members.filter(m => m !== email) : [...f.members, email] });
   return (
-    <p style={{ fontSize: "0.9em" }}>
-      <input placeholder="team id" value={f.id} onChange={e => setF({ ...f, id: e.target.value })} style={input} />
-      <input placeholder="specialty" value={f.specialty} onChange={e => setF({ ...f, specialty: e.target.value })} style={input} />
-      <select value={f.nodeId} onChange={e => setF({ ...f, nodeId: e.target.value })} style={input}>
-        <option value="">hospital-wide</option>
-        {nodes.map(n => <option key={n.id} value={n.id}>{n.name} ({n.type})</option>)}
-      </select>
-      members <input placeholder="emails, comma-separated" value={f.members} onChange={e => setF({ ...f, members: e.target.value })} style={{ ...input, width: "14rem" }} />
-      <button
-        style={btn}
-        onClick={() => act({
-          action: "team.put", id: f.id, specialty: f.specialty,
-          nodeIds: f.nodeId ? [f.nodeId] : [],
-          members: f.members.split(",").map(s => s.trim()).filter(Boolean),
-        }).then(() => setF({ id: "", specialty: "", nodeId: "", members: "" }))}
-      >
-        Add team
-      </button>
-      {teams.length > 0 && " "}
-      {teams.map(t => <span key={t.id} style={{ color: "#666" }}>{t.id} </span>)}
-    </p>
+    <div style={{ fontSize: "0.9em" }}>
+      <p>
+        <input placeholder="team id" value={f.id} onChange={e => setF({ ...f, id: e.target.value })} style={input} />
+        <input placeholder="specialty" value={f.specialty} onChange={e => setF({ ...f, specialty: e.target.value })} style={input} />
+        <select value={f.nodeId} onChange={e => setF({ ...f, nodeId: e.target.value })} style={input}>
+          <option value="">hospital-wide</option>
+          {nodes.map(n => <option key={n.id} value={n.id}>{n.name} ({n.type})</option>)}
+        </select>{" "}
+        <button
+          style={btn}
+          onClick={() => act({
+            action: "team.put", id: f.id, specialty: f.specialty,
+            nodeIds: f.nodeId ? [f.nodeId] : [],
+            members: f.members,
+          }).then(() => setF({ id: "", specialty: "", nodeId: "", members: [] }))}
+        >
+          Add team
+        </button>
+      </p>
+      <p>
+        members:{" "}
+        {members.length === 0 && <span style={{ color: "#666" }}>no staff yet — invite members first</span>}
+        {members.map(m => (
+          <label key={m.email} style={{ marginRight: "0.5rem" }} title={m.roles.join(", ")}>
+            <input type="checkbox" checked={f.members.includes(m.email)} onChange={() => toggle(m.email)} />
+            {m.email}
+          </label>
+        ))}
+      </p>
+      {teams.length > 0 && <p style={{ color: "#666" }}>{teams.map(t => t.id).join(", ")}</p>}
+    </div>
   );
 }
 
@@ -170,14 +183,19 @@ function OnCallForm(props: { teams: Ops["teams"]; act: (b: Record<string, unknow
   const { teams, act } = props;
   const [f, setF] = useState({ id: "", teamId: "", member: "", from: "", to: "" });
   const toMs = (v: string) => (v ? new Date(v).getTime() : NaN);
+  const team = teams.find(t => t.id === f.teamId);
   return (
     <p style={{ fontSize: "0.9em" }}>
       <input placeholder="entry id" value={f.id} onChange={e => setF({ ...f, id: e.target.value })} style={input} />
-      <select value={f.teamId} onChange={e => setF({ ...f, teamId: e.target.value })} style={input}>
+      <select value={f.teamId} onChange={e => setF({ ...f, teamId: e.target.value, member: "" })} style={input}>
         <option value="">team…</option>
         {teams.map(t => <option key={t.id} value={t.id}>{t.specialty}</option>)}
       </select>
-      <input placeholder="member email" value={f.member} onChange={e => setF({ ...f, member: e.target.value })} style={input} />
+      <select value={f.member} onChange={e => setF({ ...f, member: e.target.value })} style={input}>
+        <option value="">member…</option>
+        {(team?.members ?? []).map(m => <option key={m} value={m}>{m}</option>)}
+      </select>
+      {f.teamId && !team?.members.length && <span style={{ color: "#666" }}> team has no members</span>}
       <input type="datetime-local" value={f.from} onChange={e => setF({ ...f, from: e.target.value })} style={input} />–
       <input type="datetime-local" value={f.to} onChange={e => setF({ ...f, to: e.target.value })} style={input} />
       <button

@@ -25,7 +25,7 @@ const ok = (r, what) => assert.equal(r.status, 200, `${what}: ${r.status} ${JSON
 
 async function register(email, name, domain) {
   const r = await call(`${NET}/api/orgs`, cookie(email), {
-    name, legalName: `${name} Pvt Ltd`, registrationNo: `R-${name}`, city: 'Testville', domain,
+    name, legalName: `${name} Pvt Ltd`, registrationNo: `R-${name}-${Math.random().toString(36).slice(2, 10)}`, city: 'Testville', domain,
   });
   assert.equal(r.body.status, 'pending_verification');
   return r.body.id;
@@ -261,6 +261,220 @@ const findTransfer = async (org, c, id) =>
   const at3after = await findTransfer(aId, docA, t3.id);
   assert.equal(at3after.destination.bedId, at3.destination.bedId, 'destination survives restructure');
   assert.equal(at3after.receipt.unit, at3.receipt.unit);
+
+  // ================= Hospital C: operational architecture ================
+  // Covers fix items 1-12: resource requirements, single-unit holds, holds
+  // surviving arrival, atomic reassignment, ops scoping, bed-manager live
+  // state, overnight hours, local catalogue codes, real staff, hospital-wide
+  // teams, nurse ratios and scoped staleness.
+  {
+  const cOwner = cookie('owner@gamma.example');
+  const cId = await register('owner@gamma.example', 'Gamma Care', 'gamma.example');
+  const c = `${NET}/api/orgs/${cId}`;
+  await verify(cId);
+  const ops = (body, ck = cOwner) => api(cId, ck, '/ops', body);
+
+  // ---- Item 8: local catalogue codes ------------------------------------
+  ok(await ops({ action: 'catalogue.put', code: 'cardiac-stepdown', kind: 'service', label: 'Cardiac stepdown', parent: 'cardiology' }), 'catalogue service');
+  ok(await ops({ action: 'catalogue.put', code: 'stepdown', kind: 'bed_category', label: 'Stepdown', parent: 'hdu' }), 'catalogue bed category');
+  ok(await ops({ action: 'catalogue.put', code: 'mri', kind: 'resource_type', label: 'MRI suite', parent: 'imaging' }), 'catalogue resource type');
+  r = await ops({ action: 'catalogue.put', code: 'bad', kind: 'service', label: 'Bad', parent: 'icu' });
+  assert.equal(r.status, 400, 'service parent must be a service code');
+  r = await api(cId, cOwner, '/structure/nodes', { parentId: null, type: 'campus', name: 'X', serviceCodes: ['local:ghost'] });
+  assert.equal(r.status, 400, 'unknown local service rejected');
+
+  const mkBedType = async (label, category) => {
+    const rr = await api(cId, cOwner, '/structure/bed-types', { label, category });
+    ok(rr, `bed type ${label}`);
+  };
+  await mkBedType('ICU bed', 'icu');
+  await mkBedType('Stepdown bed', 'local:stepdown');
+  await mkBedType('Ward bed', 'general');
+
+  const cDraft = async () => (await api(cId, cOwner, '/structure')).body.draft;
+  const bt = async label => (await cDraft()).bedTypes.find(t => t.label === label);
+  const addUnit = async (parentId, name, services = []) => {
+    const rr = await api(cId, cOwner, '/structure/nodes', { parentId, type: 'unit', name, serviceCodes: services });
+    ok(rr, `unit ${name}`);
+    return rr.body.node;
+  };
+  const addBedsTo = async (nodeId, typeLabel, codes) => {
+    const rr = await api(cId, cOwner, '/structure/beds', { nodeId, bedTypeId: (await bt(typeLabel)).id, codes });
+    ok(rr, `beds ${codes}`);
+  };
+  const addRes = async (nodeId, body) => {
+    const rr = await api(cId, cOwner, '/structure/resources', { nodeId, ...body });
+    ok(rr, `resource ${body.label}`);
+    return rr.body.resource;
+  };
+  const addOff = async (nodeId, body) => {
+    const rr = await api(cId, cOwner, '/structure/offerings', { nodeId, ...body });
+    ok(rr, `offering ${body.service}`);
+    return rr.body.offering;
+  };
+
+  const campus = (await api(cId, cOwner, '/structure/nodes', { parentId: null, type: 'campus', name: 'Gamma Campus' })).body.node;
+  const dept = (await api(cId, cOwner, '/structure/nodes', { parentId: campus.id, type: 'department', name: 'Cardiac Sciences', serviceCodes: ['local:cardiac-stepdown'] })).body.node;
+
+  const icu = await addUnit(dept.id, 'Cardiac ICU');
+  await addBedsTo(icu.id, 'ICU bed', ['G-ICU-1', 'G-ICU-2']);
+  const ventA = await addRes(icu.id, { kind: 'other', label: 'Vent pool A', type: 'ventilator', mode: 'quantity', quantity: 2, capacity: 2 });
+  const ventB = await addRes(icu.id, { kind: 'other', label: 'Vent pool B', type: 'ventilator', mode: 'quantity', quantity: 2, capacity: 2 });
+  const theatre = await addRes(icu.id, { kind: 'theatre', label: 'Theatre 1', type: 'theatre', mode: 'session' });
+  // Item 1: resource kinds and local resource types are valid requirements.
+  await addOff(icu.id, { service: 'local:cardiac-stepdown', needsResources: ['theatre', 'ventilator'] });
+
+  const stepdown = await addUnit(dept.id, 'Stepdown Unit');
+  await addBedsTo(stepdown.id, 'Stepdown bed', ['G-SD-1']);
+  await addOff(stepdown.id, { service: 'local:cardiac-stepdown', needsTeam: 'cardiology' });
+
+  const ratio = await addUnit(dept.id, 'Ratio Unit');
+  await addBedsTo(ratio.id, 'Ward bed', ['G-R-1', 'G-R-2']);
+  await addOff(ratio.id, { service: 'general_surgery' });
+  const pharmacy = await addRes(ratio.id, { kind: 'pharmacy', label: 'Pharmacy', type: 'pharmacy', mode: 'quantity', quantity: 5, capacity: 5 });
+
+  const general = await addUnit(dept.id, 'General Unit');
+  await addBedsTo(general.id, 'Ward bed', ['G-G-1']);
+  // Item 7: overnight windows are valid; zero-length windows are not.
+  await addOff(general.id, { service: 'general_medicine', hours: { days: [0, 1, 2, 3, 4, 5, 6], open: 1320, close: 360 } });
+  r = await api(cId, cOwner, '/structure/offerings', { nodeId: general.id, service: 'general_medicine', hours: { days: [1], open: 600, close: 600 } });
+  assert.equal(r.status, 400, 'zero-length hours rejected');
+
+  const imaging = await addUnit(dept.id, 'Imaging Unit');
+  await addRes(imaging.id, { kind: 'imaging', label: 'MRI', type: 'local:mri', mode: 'quantity', quantity: 1, capacity: 1 });
+  await addOff(imaging.id, { service: 'radiology', needsResources: ['local:mri'] });
+
+  const pub = await api(cId, cOwner, '/structure/publish', {});
+  ok(pub, 'publish with local codes and resource requirements');
+  assert(pub.body.services.includes('cardiology'), 'local service resolves to parent');
+  assert(!pub.body.services.some(s => s.startsWith('local:')), 'no local codes leak to partners');
+  const cDraftNow = await cDraft();
+  assert(cDraftNow.nodes.find(n => n.name === 'Cardiac Sciences').serviceCodes.includes('local:cardiac-stepdown'), 'draft keeps local service code');
+  assert(cDraftNow.bedTypes.find(t => t.label === 'Stepdown bed').category === 'local:stepdown', 'draft keeps local bed category');
+
+  for (const b of cDraftNow.beds)
+    ok(await api(cId, cOwner, `/beds/${b.id}/status`, { status: 'available' }, 'PATCH'), 'confirm bed');
+  const setRes = (resourceId, status, usable) => ops({ action: 'resource-state', resourceId, status, usable });
+  ok(await setRes(theatre.id, 'open'), 'theatre open');
+  ok(await setRes(ventA.id, 'usable', 2), 'vent A usable');
+  ok(await setRes(ventB.id, 'usable', 2), 'vent B usable');
+  ok(await setRes(pharmacy.id, 'available', 5), 'pharmacy state');
+
+  await invite(cId, cOwner, 'doc@gamma.example', 'clinician');
+  await invite(cId, cOwner, 'sm@gamma.example', 'structure_manager', icu.id);
+  await invite(cId, cOwner, 'bm@gamma.example', 'bed_manager', icu.id);
+  const docC = cookie('doc@gamma.example');
+  const smC = cookie('sm@gamma.example');
+  const bmC = cookie('bm@gamma.example');
+
+  const cUrl = `${NET}/h/${cId}`;
+  ok(await api(aId, aOwner, '/config', { partners: [bUrl, cUrl] }), 'A adds C');
+  ok(await api(cId, cOwner, '/config', { partners: [aUrl] }), 'C adds A');
+
+  // ---- Item 9: staff must be real members -------------------------------
+  r = await ops({ action: 'team.put', id: 'tm-bad', specialty: 'x', nodeIds: [], members: ['ghost@nowhere.example'] });
+  assert.equal(r.status, 400, 'non-member rejected');
+  r = await ops({ action: 'oncall.put', id: 'oc-bad', teamId: 'missing', member: 'doc@gamma.example', fromAt: Date.now(), toAt: Date.now() + 3600e3 });
+  assert.equal(r.status, 400, 'missing team rejected');
+  ok(await ops({ action: 'team.put', id: 'tm-card', specialty: 'cardiology', nodeIds: [], members: ['doc@gamma.example'] }), 'hospital-wide team');
+  r = await ops({ action: 'oncall.put', id: 'oc-bad2', teamId: 'tm-card', member: 'owner@gamma.example', fromAt: Date.now(), toAt: Date.now() + 3600e3 });
+  assert.equal(r.status, 400, 'on-call outside team rejected');
+  ok(await ops({ action: 'oncall.put', id: 'oc-card', teamId: 'tm-card', member: 'doc@gamma.example', fromAt: Date.now() - 3600e3, toAt: Date.now() + 86400e3 }), 'on-call entry');
+
+  // ---- Item 5: unit limits on operations --------------------------------
+  r = await ops({ action: 'team.put', id: 'tm-sm', specialty: 'x', nodeIds: [general.id], members: ['doc@gamma.example'] }, smC);
+  assert.equal(r.status, 403, 'unit manager cannot create team outside unit');
+  r = await ops({ action: 'team.put', id: 'tm-sm2', specialty: 'x', nodeIds: [], members: ['doc@gamma.example'] }, smC);
+  assert.equal(r.status, 403, 'unit manager cannot create hospital-wide team');
+  ok(await ops({ action: 'team.put', id: 'tm-sm', specialty: 'x', nodeIds: [icu.id], members: ['doc@gamma.example'] }, smC), 'team inside own unit');
+  r = await ops({ action: 'catalogue.put', code: 'x', kind: 'service', label: 'x', parent: 'cardiology' }, smC);
+  assert.equal(r.status, 403, 'unit manager cannot touch catalogue');
+  r = await ops({ action: 'shift.put', nodeId: general.id, shift: 'day', nurses: 5, maxRatio: 4 }, smC);
+  assert.equal(r.status, 403, 'shift outside unit denied');
+  ok(await ops({ action: 'shift.put', nodeId: icu.id, shift: 'day', nurses: 9, maxRatio: 10 }, smC), 'shift inside unit');
+  ok(await ops({ action: 'shift.put', nodeId: icu.id, shift: 'night', nurses: 9, maxRatio: 10 }, smC), 'night shift inside unit');
+  ok(await ops({ action: 'team.put', id: 'tm-gen', specialty: 'x', nodeIds: [general.id], members: ['doc@gamma.example'] }), 'owner team on general unit');
+  r = await ops({ action: 'team.delete', id: 'tm-gen' }, smC);
+  assert.equal(r.status, 403, 'cannot delete team outside unit');
+  ok(await ops({ action: 'team.delete', id: 'tm-gen' }), 'owner deletes team');
+
+  // ---- Item 6: bed managers can set live resource state in their unit ---
+  ok(await ops({ action: 'resource-state', resourceId: theatre.id, status: 'open' }, bmC), 'bed manager sets own theatre');
+  r = await ops({ action: 'resource-state', resourceId: pharmacy.id, status: 'available', usable: 5 }, bmC);
+  assert.equal(r.status, 403, 'bed manager cannot touch other unit resource');
+  ok(await ops({ action: 'resource-state', resourceId: theatre.id, status: 'open' }, smC), 'structure manager sets own resource');
+  r = await ops({ action: 'resource-state', resourceId: pharmacy.id, status: 'available', usable: 5 }, smC);
+  assert.equal(r.status, 403, 'structure manager cannot touch other unit resource');
+
+  // ---- A -> C transfers ---------------------------------------------------
+  const reqC = extra => api(aId, docA, '/transfers', {
+    action: 'request', receiver: cUrl, patientRef: 'P', approvedBy: 'Dr A',
+    consentRef: 'C-x', report: 'synthetic', urgency: 'routine', ...extra,
+  });
+  const acceptC = (id, extra = {}) => api(cId, docC, '/transfers', { action: 'accept', id, specialistConfirmed: true, ...extra });
+  const holdsFor = async id => ((await api(cId, cOwner, '/ops')).body.holds || []).filter(h => h.transferId === id);
+
+  // Items 1+2: theatre requirement publishes; one patient holds one unit of
+  // each required resource, not every matching one.
+  const t1 = (await reqC({ patientRef: 'SIM-C1', service: 'cardiology', bed: 'icu' })).body;
+  assert.equal(t1.status, 'awaiting_clinician', JSON.stringify(t1));
+  ok(await acceptC(t1.id), 'C accepts t1');
+  let t1holds = await holdsFor(t1.id);
+  assert.equal(t1holds.filter(h => h.kind === 'bed').length, 1, 'one bed held');
+  const t1res = t1holds.filter(h => h.kind === 'resource');
+  assert.equal(t1res.length, 2, 'theatre + one ventilator held');
+  const ventIds = new Set([ventA.id, ventB.id]);
+  assert.equal(t1res.filter(h => ventIds.has(h.refId)).length, 1, 'exactly one ventilator pool held');
+
+  // Item 3: resource holds survive arrival; hand-over releases them.
+  ok(await api(cId, docC, '/transfers', { action: 'arrive', id: t1.id }), 'arrive t1');
+  await api(cId, cOwner, '/beds'); // triggers reconcile through summary()
+  t1holds = await holdsFor(t1.id);
+  assert.equal(t1holds.filter(h => h.kind === 'bed').length, 0, 'bed hold converted to occupancy');
+  assert.equal(t1holds.filter(h => h.kind === 'resource').length, 2, 'resource holds survive arrival');
+  ok(await api(cId, docC, '/transfers', { action: 'handover', id: t1.id }), 'handover t1');
+  assert.equal((await holdsFor(t1.id)).length, 0, 'handover releases all holds');
+
+  // Item 4: a failed reassignment keeps the existing holds.
+  const t2 = (await reqC({ patientRef: 'SIM-C2', service: 'cardiology', bed: 'icu' })).body;
+  ok(await acceptC(t2.id), 'C accepts t2');
+  const t2holdsBefore = (await holdsFor(t2.id)).length;
+  assert(t2holdsBefore >= 2, 't2 holds exist');
+  r = await acceptC(t2.id, { bedId: 'no-such-bed' });
+  assert.equal(r.status, 400, 'bad reassignment refused');
+  assert.equal((await holdsFor(t2.id)).length, t2holdsBefore, 'failed reassignment keeps holds');
+
+  // Items 8+10: local service and bed category match under their parents,
+  // and a hospital-wide team counts as on call.
+  const t3 = (await reqC({ patientRef: 'SIM-C3', service: 'cardiology', bed: 'hdu' })).body;
+  assert.equal(t3.status, 'awaiting_clinician', JSON.stringify(t3));
+  ok(await acceptC(t3.id), 'C accepts t3 (local codes + hospital-wide team)');
+  const ct3 = await findTransfer(cId, docC, t3.id);
+  assert.equal(ct3.destination.bedCode, 'G-SD-1', 'local bed category matched under parent');
+
+  // Item 11: nurse ratio — second patient over 1 nurse × 1:1 is unconfirmed.
+  for (const s of ['day', 'night']) ok(await ops({ action: 'shift.put', nodeId: ratio.id, shift: s, nurses: 1, maxRatio: 1 }), `ratio shift ${s}`);
+  const t4 = (await reqC({ patientRef: 'SIM-C4', service: 'general_surgery', bed: 'general' })).body;
+  assert.equal(t4.status, 'awaiting_clinician', JSON.stringify(t4));
+  ok(await acceptC(t4.id), 'first patient within ratio');
+  const t5 = (await reqC({ patientRef: 'SIM-C5', service: 'general_surgery', bed: 'general' })).body;
+  r = await acceptC(t5.id);
+  assert.equal(r.status, 400, 'second patient exceeds nurse ratio');
+  for (const s of ['day', 'night']) ok(await ops({ action: 'shift.put', nodeId: ratio.id, shift: s, nurses: 2, maxRatio: 1 }), `ratio relaxed ${s}`);
+
+  // Item 12: a stale resource the request does not need must not block it.
+  const { DatabaseSync } = require('node:sqlite');
+  const path = require('path');
+  const v2 = new DatabaseSync(path.join(__dirname, 'network', 'data', 'network-v2.db'));
+  v2.exec('PRAGMA busy_timeout = 5000');
+  const aged = v2.prepare('UPDATE resource_state SET updated_at = ? WHERE org_id = ? AND resource_id = ?')
+    .run(Date.now() - 5 * 3600e3, cId, pharmacy.id);
+  assert.equal(aged.changes, 1, 'stale resource state written');
+  v2.close();
+  const t6 = (await reqC({ patientRef: 'SIM-C6', service: 'general_surgery', bed: 'general' })).body;
+  assert.equal(t6.status, 'awaiting_clinician', JSON.stringify(t6));
+  ok(await acceptC(t6.id), 'stale unrelated resource does not block');
+  }
 
   console.log('Multi-hospital checks passed');
 })().catch(e => { console.error(e); process.exitCode = 1; });

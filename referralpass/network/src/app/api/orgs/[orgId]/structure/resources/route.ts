@@ -2,11 +2,16 @@ import { member } from "@/lib/auth";
 import { route, text } from "@/lib/http";
 import { addResource } from "@/lib/structure";
 import { storeFor } from "@/lib/structure-store";
+import { checkKnownCodes } from "@/lib/v2db";
 
 const EDITORS = ["owner", "admin", "structure_manager"] as const;
 
 export const POST = route<{ orgId: string }>(async (req, { orgId }, body) => {
   await member(req, orgId, [...EDITORS], { write: true, nodeId: String(body.nodeId ?? "") });
+  await checkKnownCodes(orgId, {
+    resourceTypes: [body.type, body.kind].filter((x): x is string => typeof x === "string" && !!x.trim()),
+    capabilities: Array.isArray(body.capabilities) ? body.capabilities.map(String) : [],
+  });
   const store = storeFor(orgId);
   const data = await store.load();
   const resource = addResource(data, {

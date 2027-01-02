@@ -12,6 +12,7 @@ type BedType = { id: string; label: string; category: string };
 type Bed = { id: string; nodeId: string; code: string; bedTypeId: string; capabilities?: string[]; active: boolean };
 type Resource = { id: string; nodeId: string; kind: string; label: string; capacity: number; active: boolean; mode?: string; type?: string; capabilities?: string[]; quantity?: number };
 type Offering = { id: string; nodeId: string; service: string; hours: unknown; needsTeam?: string; needsResources?: string[] };
+type CatalogueEntry = { code: string; kind: string; label: string; parent: string };
 type Structure = { version: number; revision: number; nodes: Node[]; bedTypes: BedType[]; beds: Bed[]; resources?: Resource[]; offerings?: Offering[] };
 type Draft = {
   draft: Structure | null;
@@ -20,8 +21,17 @@ type Draft = {
   versions: number[];
   services: string[];
   bedCategories: string[];
+  catalogue: CatalogueEntry[];
   errors: string[];
 };
+
+// Core vocab plus the hospital's local catalogue codes (shown as local:<slug>).
+const localCodes = (catalogue: CatalogueEntry[], kind: string) =>
+  catalogue.filter(c => c.kind === kind).map(c => `local:${c.code}`);
+const withLocal = (core: readonly string[], catalogue: CatalogueEntry[], kind: string) => [
+  ...core,
+  ...localCodes(catalogue, kind),
+];
 
 const LEVEL: Record<string, number> = { campus: 0, building: 1, floor: 2, department: 3, ward: 4, unit: 5, room: 6 };
 const TYPES = Object.keys(LEVEL);
@@ -95,6 +105,7 @@ export default function StructurePage() {
             typeLabel={typeLabel}
             bedTypes={draft.bedTypes}
             offerings={draft.offerings ?? []}
+            catalogue={data.catalogue ?? []}
             run={run}
             revision={revision}
           />
@@ -103,10 +114,10 @@ export default function StructurePage() {
 
       <p><button onClick={addRoot}>Add campus</button></p>
       <h2>Bed types</h2>
-      <BedTypes orgId={orgId} bedTypes={draft?.bedTypes ?? []} run={run} revision={revision} />
+      <BedTypes orgId={orgId} bedTypes={draft?.bedTypes ?? []} catalogue={data.catalogue ?? []} run={run} revision={revision} />
 
       <h2>Resources</h2>
-      <Resources orgId={orgId} nodes={draft?.nodes ?? []} resources={draft?.resources ?? []} run={run} revision={revision} />
+      <Resources orgId={orgId} nodes={draft?.nodes ?? []} resources={draft?.resources ?? []} catalogue={data.catalogue ?? []} run={run} revision={revision} />
 
       <h2>Operations</h2>
       <OpsPanel orgId={orgId} nodes={draft?.nodes ?? []} resources={draft?.resources ?? []} run={run} />
@@ -137,6 +148,7 @@ function Tree(props: {
   typeLabel: (id: string) => string;
   bedTypes: BedType[];
   offerings: Offering[];
+  catalogue: CatalogueEntry[];
   run: (fn: () => Promise<unknown>) => void;
   revision: number;
 }) {
@@ -162,10 +174,13 @@ function NodeRow(props: {
   typeLabel: (id: string) => string;
   bedTypes: BedType[];
   offerings: Offering[];
+  catalogue: CatalogueEntry[];
   run: (fn: () => Promise<unknown>) => void;
   revision: number;
 }) {
-  const { orgId, node, allNodes, bedsOf, typeLabel, bedTypes, offerings, run, revision } = props;
+  const { orgId, node, allNodes, bedsOf, typeLabel, bedTypes, offerings, catalogue, run, revision } = props;
+  const serviceOptions = withLocal(SERVICE_CODES, catalogue, "service");
+  const capabilityOptions = withLocal(CAPABILITY_CODES, catalogue, "capability");
   const [adding, setAdding] = useState(false);
   const [editing, setEditing] = useState(false);
   const [form, setForm] = useState({ name: node.name, displayLabel: node.displayLabel ?? "", parentId: node.parentId ?? "", order: node.order, active: node.active, services: node.serviceCodes });
@@ -201,7 +216,7 @@ function NodeRow(props: {
           </p>
           <p>
             Services:{" "}
-            {SERVICE_CODES.map(c => (
+            {serviceOptions.map(c => (
               <label key={c} style={{ marginRight: "0.5rem" }}>
                 <input
                   type="checkbox"
@@ -256,7 +271,7 @@ function NodeRow(props: {
           </p>
           <p>
             Services:{" "}
-            {SERVICE_CODES.map(c => (
+            {serviceOptions.map(c => (
               <label key={c} style={{ marginRight: "0.5rem" }}>
                 <input
                   type="checkbox"
@@ -301,7 +316,7 @@ function NodeRow(props: {
                   {allNodes.map(n => <option key={n.id} value={n.id}>{n.name} ({n.type})</option>)}
                 </select>{" "}
                 <span title="capabilities">
-                  {CAPABILITY_CODES.map(c => (
+                  {capabilityOptions.map(c => (
                     <label key={c} style={{ marginRight: "0.3rem", fontSize: "0.8em" }}>
                       <input
                         type="checkbox"
@@ -369,7 +384,7 @@ function NodeRow(props: {
             </p>
             <p style={{ fontSize: "0.85em" }}>
               capabilities:{" "}
-              {CAPABILITY_CODES.map(c => (
+              {capabilityOptions.map(c => (
                 <label key={c} style={{ marginRight: "0.4rem" }}>
                   <input
                     type="checkbox"
@@ -386,7 +401,7 @@ function NodeRow(props: {
         )}
       </div>
 
-      <Offerings orgId={orgId} node={node} offerings={offerings.filter(o => o.nodeId === node.id)} run={run} revision={revision} />
+      <Offerings orgId={orgId} node={node} offerings={offerings.filter(o => o.nodeId === node.id)} catalogue={catalogue} run={run} revision={revision} />
     </div>
   );
 }
@@ -397,10 +412,16 @@ function Offerings(props: {
   orgId: string;
   node: Node;
   offerings: Offering[];
+  catalogue: CatalogueEntry[];
   run: (fn: () => Promise<unknown>) => void;
   revision: number;
 }) {
-  const { orgId, node, offerings, run, revision } = props;
+  const { orgId, node, offerings, catalogue, run, revision } = props;
+  const serviceOptions = withLocal(SERVICE_CODES, catalogue, "service");
+  const resourceOptions = [
+    ...withLocal(RESOURCE_KINDS, catalogue, "resource_type"),
+    ...withLocal(CAPABILITY_CODES, catalogue, "capability"),
+  ];
   const [form, setForm] = useState({ service: SERVICE_CODES[0] as string, needsTeam: "", needsResources: "", hours: "always" as "always" | "custom" });
   const [days, setDays] = useState<number[]>([1, 2, 3, 4, 5]);
   const [open, setOpen] = useState("08:00");
@@ -428,10 +449,10 @@ function Offerings(props: {
         <summary style={{ cursor: "pointer" }}>+ service offering</summary>
         <p>
           <select value={form.service} onChange={e => setForm({ ...form, service: e.target.value })}>
-            {SERVICE_CODES.map(c => <option key={c} value={c}>{c}</option>)}
+            {serviceOptions.map(c => <option key={c} value={c}>{c}</option>)}
           </select>{" "}
           needs team <input value={form.needsTeam} onChange={e => setForm({ ...form, needsTeam: e.target.value })} style={{ width: "8rem" }} placeholder="specialty" />{" "}
-          needs resources <input value={form.needsResources} onChange={e => setForm({ ...form, needsResources: e.target.value })} style={{ width: "8rem" }} placeholder="codes" />{" "}
+          needs resources <input value={form.needsResources} onChange={e => setForm({ ...form, needsResources: e.target.value })} style={{ width: "8rem" }} placeholder="codes" list="needs-resources" />{" "}
           hours{" "}
           <select value={form.hours} onChange={e => setForm({ ...form, hours: e.target.value as "always" | "custom" })}>
             <option value="always">always</option>
@@ -454,6 +475,9 @@ function Offerings(props: {
             <input type="time" value={close} onChange={e => setClose(e.target.value)} />
           </p>
         )}
+        <datalist id="needs-resources">
+          {resourceOptions.map(c => <option key={c} value={c} />)}
+        </datalist>
         <button
           style={{ fontSize: "0.85em" }}
           onClick={() =>
@@ -477,8 +501,9 @@ function Offerings(props: {
   );
 }
 
-function BedTypes(props: { orgId: string; bedTypes: BedType[]; run: (fn: () => Promise<unknown>) => void; revision: number }) {
-  const { orgId, bedTypes, run, revision } = props;
+function BedTypes(props: { orgId: string; bedTypes: BedType[]; catalogue: CatalogueEntry[]; run: (fn: () => Promise<unknown>) => void; revision: number }) {
+  const { orgId, bedTypes, catalogue, run, revision } = props;
+  const categoryOptions = withLocal(BED_CATEGORIES, catalogue, "bed_category");
   const [form, setForm] = useState({ label: "", category: "general" });
   const [editId, setEditId] = useState("");
   const [edit, setEdit] = useState({ label: "", category: "general" });
@@ -506,7 +531,7 @@ function BedTypes(props: { orgId: string; bedTypes: BedType[]; run: (fn: () => P
                 {" "}
                 <input value={edit.label} onChange={e => setEdit({ ...edit, label: e.target.value })} style={{ width: "10rem" }} />{" "}
                 <select value={edit.category} onChange={e => setEdit({ ...edit, category: e.target.value })}>
-                  {BED_CATEGORIES.map(c => <option key={c} value={c}>{c}</option>)}
+                  {categoryOptions.map(c => <option key={c} value={c}>{c}</option>)}
                 </select>{" "}
                 <button
                   onClick={() =>
@@ -526,7 +551,7 @@ function BedTypes(props: { orgId: string; bedTypes: BedType[]; run: (fn: () => P
       <p>
         <input placeholder="label (e.g. ICU bed)" value={form.label} onChange={e => setForm({ ...form, label: e.target.value })} />{" "}
         <select value={form.category} onChange={e => setForm({ ...form, category: e.target.value })}>
-          {BED_CATEGORIES.map(c => <option key={c} value={c}>{c}</option>)}
+          {categoryOptions.map(c => <option key={c} value={c}>{c}</option>)}
         </select>{" "}
         <button
           onClick={() =>
@@ -547,17 +572,23 @@ function Resources(props: {
   orgId: string;
   nodes: Node[];
   resources: Resource[];
+  catalogue: CatalogueEntry[];
   run: (fn: () => Promise<unknown>) => void;
   revision: number;
 }) {
-  const { orgId, nodes, resources, run, revision } = props;
+  const { orgId, nodes, resources, catalogue, run, revision } = props;
+  const capabilityOptions = withLocal(CAPABILITY_CODES, catalogue, "capability");
+  const typeOptions = [
+    ...withLocal(RESOURCE_KINDS, catalogue, "resource_type"),
+    ...capabilityOptions,
+  ];
   const [form, setForm] = useState({ nodeId: "", kind: "theatre", label: "", capacity: "1", mode: "", type: "", quantity: "", capabilities: [] as string[] });
   const [editId, setEditId] = useState("");
   const [edit, setEdit] = useState({ nodeId: "", kind: "theatre", label: "", capacity: "1", mode: "", type: "", quantity: "", capabilities: [] as string[] });
 
   const capPicker = (value: string[], set: (v: string[]) => void) => (
     <span style={{ fontSize: "0.85em" }}>
-      {CAPABILITY_CODES.map(c => (
+      {capabilityOptions.map(c => (
         <label key={c} style={{ marginRight: "0.3rem" }}>
           <input
             type="checkbox"
@@ -622,7 +653,7 @@ function Resources(props: {
                   <option value="">default</option>
                   {RESOURCE_MODES.map(m => <option key={m} value={m}>{m}</option>)}
                 </select>{" "}
-                type <input value={edit.type} onChange={e => setEdit({ ...edit, type: e.target.value })} style={{ width: "7rem" }} />{" "}
+                type <input value={edit.type} onChange={e => setEdit({ ...edit, type: e.target.value })} style={{ width: "7rem" }} list="resource-types" />{" "}
                 qty <input type="number" min={1} value={edit.quantity} onChange={e => setEdit({ ...edit, quantity: e.target.value })} style={{ width: "4rem" }} />{" "}
                 <div>{capPicker(edit.capabilities, v => setEdit({ ...edit, capabilities: v }))}</div>{" "}
                 <button
@@ -660,7 +691,7 @@ function Resources(props: {
           <option value="">default</option>
           {RESOURCE_MODES.map(m => <option key={m} value={m}>{m}</option>)}
         </select>{" "}
-        type <input value={form.type} onChange={e => setForm({ ...form, type: e.target.value })} style={{ width: "7rem" }} />{" "}
+        type <input value={form.type} onChange={e => setForm({ ...form, type: e.target.value })} style={{ width: "7rem" }} list="resource-types" />{" "}
         qty <input type="number" min={1} value={form.quantity} onChange={e => setForm({ ...form, quantity: e.target.value })} style={{ width: "4rem" }} />{" "}
         <button
           onClick={() =>
@@ -680,6 +711,9 @@ function Resources(props: {
         </button>
       </p>
       <p style={{ fontSize: "0.85em" }}>{capPicker(form.capabilities, v => setForm({ ...form, capabilities: v }))}</p>
+      <datalist id="resource-types">
+        {typeOptions.map(c => <option key={c} value={c} />)}
+      </datalist>
     </div>
   );
 }

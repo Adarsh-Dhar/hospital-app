@@ -15,7 +15,7 @@ import type {
   Shift,
   Team,
 } from "./structure-types";
-import { CAPABILITY_CODES, RESOURCE_KINDS, SERVICE_CODES } from "@referralpass/protocol/vocab";
+import { BED_CATEGORIES, CAPABILITY_CODES, RESOURCE_KINDS, SERVICE_CODES } from "@referralpass/protocol/vocab";
 
 const g = globalThis as { __rpV2?: DatabaseSync };
 
@@ -89,12 +89,19 @@ export async function catalogue(orgId: string): Promise<CatalogueEntry[]> {
   ).map(r => ({ orgId: r.org_id, code: r.code, kind: r.kind as CatalogueEntry["kind"], label: r.label, parent: r.parent }));
 }
 
+// The core parents a catalogue kind may map to: a local service must point
+// at a service code, a local bed category at a bed category, and so on.
+const PARENT_CODES: Record<CatalogueEntry["kind"], readonly string[]> = {
+  service: SERVICE_CODES,
+  bed_category: BED_CATEGORIES,
+  resource_type: RESOURCE_KINDS,
+  capability: CAPABILITY_CODES,
+};
+
 export async function putCatalogueEntry(e: Omit<CatalogueEntry, "orgId">, orgId: string): Promise<void> {
-  const core = new Set<string>([
-    ...SERVICE_CODES, ...CAPABILITY_CODES, ...RESOURCE_KINDS,
-    "icu", "hdu", "general", "nicu", "picu", "isolation", "maternity",
-  ]);
-  if (!e.parent || !core.has(e.parent)) throw new Error(`unknown core parent: ${e.parent}`);
+  if (!e.parent || !(PARENT_CODES[e.kind] ?? []).includes(e.parent)) {
+    throw new Error(`unknown core parent for ${e.kind}: ${e.parent}`);
+  }
   if (!/^[a-z0-9][a-z0-9-]{0,60}$/.test(e.code)) throw new Error("code must be a lowercase slug");
   run(
     "INSERT INTO catalogue_entries(org_id, code, kind, label, parent) VALUES (?,?,?,?,?) " +
@@ -120,13 +127,37 @@ export async function knownCodes(orgId: string) {
   const svc = new Set<string>(SERVICE_CODES as readonly string[]);
   const cap = new Set<string>(CAPABILITY_CODES as readonly string[]);
   const rt = new Set<string>(RESOURCE_KINDS as readonly string[]);
+  const bc = new Set<string>(BED_CATEGORIES as readonly string[]);
   for (const e of local) {
     const code = `local:${e.code}`;
     if (e.kind === "service") svc.add(code);
     else if (e.kind === "capability") cap.add(code);
     else if (e.kind === "resource_type") rt.add(code);
+    else if (e.kind === "bed_category") bc.add(code);
   }
-  return { services: svc, capabilities: cap, resourceTypes: rt };
+  return { services: svc, capabilities: cap, resourceTypes: rt, bedCategories: bc };
+}
+
+// Structure mutations may only use core codes or local: codes that exist in
+// this hospital's catalogue under the matching kind. Resource requirements
+// (offering needsResources, resource types) may also name capability codes —
+// assess matches them against resource type/kind the same way.
+export async function checkKnownCodes(
+  orgId: string,
+  input: { services?: string[]; bedCategories?: string[]; resourceTypes?: string[]; capabilities?: string[] },
+): Promise<void> {
+  const known = await knownCodes(orgId);
+  const resourceReq = new Set([...known.resourceTypes, ...known.capabilities]);
+  const checks: [string[] | undefined, Set<string>, string][] = [
+    [input.services, known.services, "service"],
+    [input.bedCategories, known.bedCategories, "bed category"],
+    [input.capabilities, known.capabilities, "capability"],
+    [input.resourceTypes, resourceReq, "resource type"],
+  ];
+  for (const [codes, allowed, label] of checks) {
+    const bad = (codes ?? []).filter(c => !allowed.has(c));
+    if (bad.length) throw new Error(`unknown ${label} code(s): ${bad.join(", ")} — add them to the local catalogue first`);
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -267,7 +298,9 @@ export interface HoldItem {
 
 // capacityOf: for resource holds, how many units are usable right now. Beds
 // are single-unit and protected by the unique index instead; a quantity
-// resource over-commit fails the whole reserve (all or nothing).
+// resource over-commit fails the whole reserve (all or nothing). Any holds
+// the transfer already has are released inside the same transaction, so a
+// failed reassignment never leaves the transfer with no commitment.
 export async function reserveHolds(
   orgId: string,
   transferId: string,
@@ -279,8 +312,10 @@ export async function reserveHolds(
     const d = db();
     d.exec("BEGIN IMMEDIATE");
     try {
-      // Lazy expiry keeps the table honest without a sweeper.
       const now = Date.now();
+      // Re-accepting replaces this transfer's previous holds atomically.
+      run("UPDATE holds SET released_at = ? WHERE org_id = ? AND transfer_id = ? AND released_at IS NULL", now, orgId, transferId);
+      // Lazy expiry keeps the table honest without a sweeper.
       run("UPDATE holds SET released_at = ? WHERE org_id = ? AND released_at IS NULL AND expires_at <= ?", now, orgId, now);
       for (const it of items) {
         const qty = Math.max(1, Math.floor(it.qty ?? 1));
