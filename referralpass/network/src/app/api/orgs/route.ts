@@ -17,10 +17,20 @@ export const GET = route(async req => {
 });
 
 // Register a hospital. The creator owns it; nothing is published until verified.
+// Test fixtures may pass {synthetic, testRunId, createdBy}: re-registering the
+// same registration number under the same run returns the existing org, so
+// repeated test runs stay idempotent instead of accumulating duplicates.
 export const POST = route(async (req, _p, body) => {
   const email = user(req);
   const registrationNo = text(body.registrationNo, "registrationNo");
-  if (Object.values(await orgs()).some(o => o.registrationNo.toLowerCase() === registrationNo.toLowerCase())) {
+  const testRunId = body.testRunId ? String(body.testRunId) : undefined;
+  const synthetic = body.synthetic === true || !!testRunId;
+  const existing = Object.values(await orgs()).find(
+    o => o.registrationNo.toLowerCase() === registrationNo.toLowerCase(),
+  );
+  if (existing) {
+    const sameFixture = synthetic && existing.isSynthetic && existing.testRunId === testRunId;
+    if (sameFixture) return { id: existing.id, status: existing.status, reused: true };
     throw new Error("registration number already registered");
   }
   const org: Org = {
@@ -35,6 +45,10 @@ export const POST = route(async (req, _p, body) => {
     partners: [],
     members: { [email]: [{ role: "owner" }, { role: "admin" }] },
     createdAt: Date.now(),
+    isSynthetic: synthetic || undefined,
+    isTestFixture: body.isTestFixture === true || synthetic || undefined,
+    testRunId,
+    createdBy: body.createdBy ? String(body.createdBy) : email,
   };
   await saveOrg(org);
   return { id: org.id, status: org.status };

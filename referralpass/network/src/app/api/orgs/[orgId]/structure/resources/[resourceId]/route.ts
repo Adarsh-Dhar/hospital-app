@@ -29,6 +29,10 @@ export const PATCH = route<P>(async (req, { orgId, resourceId }, body) => {
     capabilities: body.capabilities !== undefined ? (Array.isArray(body.capabilities) ? body.capabilities.map(String) : []) : undefined,
     quantity: Number.isInteger(body.quantity) ? Number(body.quantity) : undefined,
     hours: body.hours,
+    prepBufferMin: body.prepBufferMin,
+    cleanBufferMin: body.cleanBufferMin,
+    turnoverBufferMin: body.turnoverBufferMin,
+    closedDays: body.closedDays,
     active: body.active !== undefined ? body.active === true : undefined,
     revision: Number.isInteger(body.revision) ? Number(body.revision) : undefined,
   });

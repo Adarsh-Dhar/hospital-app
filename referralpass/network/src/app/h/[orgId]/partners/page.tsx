@@ -5,7 +5,7 @@ import { useCallback, useEffect, useState } from "react";
 import { api, SignInButton, useOrgs } from "@/components/auth";
 import { HospitalNav } from "@/components/nav";
 
-type Config = { partners: string[] };
+type Config = { partners: string[]; timezone?: string };
 type Directory = { name: string; url: string; services: string[]; city: string }[];
 
 export default function PartnersPage() {
@@ -47,6 +47,21 @@ export default function PartnersPage() {
         ))}
         {config.partners.length === 0 && <li>None</li>}
       </ul>
+      <h2>Hospital time zone</h2>
+      <p style={{ color: "#666" }}>
+        Opening hours, nursing shifts and on-call windows are evaluated in this zone.
+      </p>
+      <p>
+        <input
+          defaultValue={config.timezone ?? ""}
+          placeholder="e.g. Asia/Kolkata (blank = server time)"
+          id="tz-input"
+          style={{ width: "22rem" }}
+        />{" "}
+        <button onClick={() => api(`/api/orgs/${orgId}/config`, { timezone: (document.getElementById("tz-input") as HTMLInputElement).value }).then(load).catch(e => setError((e as Error).message))}>
+          save
+        </button>
+      </p>
       <h2>Verified hospitals</h2>
       <ul>
         {candidates.map(d => (

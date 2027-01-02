@@ -6,6 +6,7 @@ import type { AgentContext } from "@referralpass/protocol";
 import type { CapacityProvider, CapacityState, Destination, Transfer } from "@referralpass/protocol/receiver";
 import { assess, type Assessment } from "./assess";
 import {
+  assets,
   heldBedIds,
   holds,
   releaseHolds,
@@ -80,11 +81,12 @@ function legacyHeldBedIds(agent: AgentContext): Set<string> {
   return out;
 }
 
-const assessFor = (orgId: string, t: { id?: string; service?: unknown; bed?: unknown; requires?: unknown }) =>
+const assessFor = (orgId: string, t: { id?: string; service?: unknown; bed?: unknown; requires?: unknown; window?: { startAt: number; endAt: number } }) =>
   assess(orgId, {
     service: String(t.service ?? ""),
     bed: String(t.bed ?? ""),
     requires: Array.isArray(t.requires) ? t.requires.map(String) : undefined,
+    window: t.window,
   }, Date.now(), { excludeTransferId: t.id });
 
 export function bedCapacity(agent: AgentContext, orgId: string): CapacityProvider {
@@ -112,7 +114,7 @@ export function bedCapacity(agent: AgentContext, orgId: string): CapacityProvide
       return stateOf(await assessFor(orgId, t));
     },
 
-    async reserve(t, choice) {
+    async reserve(t, choice, by) {
       await reconcile(orgId, agent);
       // Re-accepting replaces this transfer's previous holds inside
       // reserveHolds' transaction, so a failed reassignment keeps them.
@@ -125,23 +127,64 @@ export function bedCapacity(agent: AgentContext, orgId: string): CapacityProvide
         throw new Error(fail?.detail ?? "no free bed matches this request");
       }
       // Commit the bed and every required resource in one transaction.
-      const rstates = new Map((await resourceStates(orgId)).map(r => [r.resourceId, r]));
-      const structure = await published(storeFor(orgId));
+      const [rstates, assetList, structure] = await Promise.all([
+        resourceStates(orgId),
+        assets(orgId),
+        published(storeFor(orgId)),
+      ]);
+      const rstateById = new Map(rstates.map(r => [r.resourceId, r]));
+      const assetById = new Map(assetList.map(a => [a.id, a]));
+      const modeOf = (kind: string | undefined, mode: string | undefined) =>
+        mode ?? (["theatre", "imaging", "laboratory"].includes(kind ?? "") ? "session" : "quantity");
+      const assetUsable = (id: string): boolean => {
+        const a = assetById.get(id);
+        return !!a && a.status === "available" && !(a.maintenanceUntil != null && a.maintenanceUntil > Date.now());
+      };
       const capacityOf = (refId: string): number => {
+        const asset = assetById.get(refId);
+        if (asset) return assetUsable(refId) ? 1 : 0;
         const r = structure?.resources.find(x => x.id === refId);
-        const mode = r?.mode ?? (["theatre", "imaging", "laboratory"].includes(r?.kind ?? "") ? "session" : "quantity");
-        if (mode === "quantity") return rstates.get(refId)?.usable ?? 0;
-        return ["open", "available", "usable"].includes(rstates.get(refId)?.status ?? "") ? 1 : 0;
+        const mode = modeOf(r?.kind, r?.mode);
+        if (mode === "quantity") return rstateById.get(refId)?.usable ?? 0;
+        return ["open", "available", "usable"].includes(rstateById.get(refId)?.status ?? "") ? 1 : 0;
+      };
+      // Session-mode resources get the transfer's requested window so
+      // overlapping bookings conflict while different slots stay bookable.
+      // Configured buffers widen the protected span: preparation before the
+      // start, cleaning + turnover after the end. Asset holds inherit the
+      // window when the asset is session-like: either linked to a session
+      // resource or itself a theatre/imaging/lab item.
+      const window = t.window;
+      const resourceWindow = (refId: string): { startAt?: number; endAt?: number } => {
+        if (!window) return {};
+        const asset = assetById.get(refId);
+        let mode: string | undefined;
+        let buf: { prep?: number; clean?: number; turnover?: number } = {};
+        if (asset) {
+          const linked = asset.resourceId ? structure?.resources.find(x => x.id === asset.resourceId) : undefined;
+          mode = linked ? modeOf(linked.kind, linked.mode) : modeOf(asset.equipment, undefined);
+          if (linked) buf = { prep: linked.prepBufferMin, clean: linked.cleanBufferMin, turnover: linked.turnoverBufferMin };
+        } else {
+          const r = structure?.resources.find(x => x.id === refId);
+          mode = r ? modeOf(r.kind, r.mode) : undefined;
+          if (r) buf = { prep: r.prepBufferMin, clean: r.cleanBufferMin, turnover: r.turnoverBufferMin };
+        }
+        if (mode !== "session") return {};
+        return {
+          startAt: window.startAt - (buf.prep ?? 0) * 60e3,
+          endAt: window.endAt + ((buf.clean ?? 0) + (buf.turnover ?? 0)) * 60e3,
+        };
       };
       await reserveHolds(
         orgId,
         t.id,
         [
           { kind: "bed", refId: pick.bedId, detail: pick.bedCode },
-          ...pick.resourceIds.map(id => ({ kind: "resource" as const, refId: id })),
+          ...pick.resourceIds.map(id => ({ kind: "resource" as const, refId: id, ...resourceWindow(id) })),
         ],
         Date.now() + HOLD_MS,
         capacityOf,
+        by,
       );
       const destination: Destination = {
         version: structure?.version ?? 0,
@@ -153,23 +196,23 @@ export function bedCapacity(agent: AgentContext, orgId: string): CapacityProvide
       return { ref: `BED-${pick.bedCode}-${Date.now()}`, destination };
     },
 
-    async arrive(t) {
+    async arrive(t, by) {
       if (!t.destination?.bedId) return;
       // The bed hold becomes live occupancy; other resource holds stay until
       // hand-over (a ventilator is still in use after the patient arrives).
-      await releaseHolds(orgId, t.id, "bed");
+      await releaseHolds(orgId, t.id, "bed", by);
       await storeFor(orgId).saveBeds([{
         bedId: t.destination.bedId,
         status: "occupied",
         updatedAt: Date.now(),
-        updatedBy: "arrival",
+        updatedBy: by ?? "arrival",
       }]);
     },
 
-    async release(t, event) {
+    async release(t, event, by) {
       // Beds free at arrival (occupied status takes over); everything frees
       // at hand-over, cancel and revoke.
-      await releaseHolds(orgId, t.id, event === "arrived" ? "bed" : undefined);
+      await releaseHolds(orgId, t.id, event === "arrived" ? "bed" : undefined, by);
     },
 
     async matchUnits(t) {

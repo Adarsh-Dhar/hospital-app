@@ -1,10 +1,10 @@
-import { hospital } from "@/lib/agents";
+import { capabilities, hospital } from "@/lib/agents";
 import { member } from "@/lib/auth";
 import { route } from "@/lib/http";
 import { primeBedStatus } from "@/lib/beds";
 import { publish, hospitalServices } from "@/lib/structure";
 import { storeFor } from "@/lib/structure-store";
-import { codeResolver, heldBedIds, checkKnownCodes } from "@/lib/v2db";
+import { codeResolver, heldBedIds, checkKnownCodes, putAgentConfig } from "@/lib/v2db";
 import { saveOrg, getOrg } from "@/lib/store";
 
 const PUBLISHERS = ["owner", "admin"] as const;
@@ -54,5 +54,7 @@ export const POST = route<{ orgId: string }>(async (req, { orgId }, body) => {
   const services = hospitalServices(data.versions[version], resolve);
   org.services = services;
   await saveOrg(org);
+  // Snapshot what the agent now advertises into the versioned config history.
+  await putAgentConfig(orgId, { publishedCapabilities: await capabilities(orgId) }, email);
   return { ok: true, version, services };
 });

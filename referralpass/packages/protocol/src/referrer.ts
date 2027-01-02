@@ -13,6 +13,7 @@ export const REQUEST_FIELDS = [
   "consentRef",
   "report",
   "requires",
+  "window",
 ] as const;
 
 export interface ReceiverInfo {
@@ -46,6 +47,7 @@ export interface ReferrerTransfer extends Json {
   warning?: string;
   receipt?: Json;
   requires?: string[];
+  window?: { startAt: number; endAt: number };
   unit?: string;
   ackedAt?: number;
   proof?: unknown;
@@ -61,6 +63,18 @@ export interface ReferrerOptions {
 
 const pick = (p: Json) =>
   Object.fromEntries(REQUEST_FIELDS.map(k => [k, p[k]]));
+
+// Optional reserved window for session resources: a sane forward interval
+// no longer than a week, or nothing.
+const normalizeWindow = (w: unknown): { startAt: number; endAt: number } | undefined => {
+  const o = w as { startAt?: unknown; endAt?: unknown } | undefined;
+  const startAt = Number(o?.startAt);
+  const endAt = Number(o?.endAt);
+  if (!Number.isFinite(startAt) || !Number.isFinite(endAt) || endAt <= startAt || endAt - startAt > 7 * 864e5) {
+    return undefined;
+  }
+  return { startAt, endAt };
+};
 
 class PeerUnavailableError extends Error {
   constructor(peer: string, cause: unknown) {
@@ -89,7 +103,7 @@ export function createReferrer(agent: AgentContext, opts: ReferrerOptions) {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify(m),
-        timeoutMs: 10000,
+        timeoutMs: 30000,
       });
     } catch (e) {
       if (responded(e)) throw e;
@@ -155,6 +169,7 @@ export function createReferrer(agent: AgentContext, opts: ReferrerOptions) {
       receipt: t.receipt,
       unit: t.unit,
       requires: t.requires,
+      window: t.window,
       requestedAt: t.requestedAt,
     };
   }
@@ -190,6 +205,7 @@ export function createReferrer(agent: AgentContext, opts: ReferrerOptions) {
     const t = {
       ...pick(p),
       requires: requires.length ? requires : undefined,
+      window: normalizeWindow(p.window),
       id,
       receiver: target.url,
       direction: "out",
@@ -207,7 +223,7 @@ export function createReferrer(agent: AgentContext, opts: ReferrerOptions) {
     });
     agent.save();
     try {
-      return await ask("transfer.request", { ...pick(p), id });
+      return await ask("transfer.request", { ...pick(p), id, window: normalizeWindow(p.window) });
     } catch {
       return t;
     }

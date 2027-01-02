@@ -42,8 +42,18 @@ export interface Org {
   partners: string[];
   members: Record<string, Membership[]>;
   createdAt?: number;
+  // IANA time zone (e.g. "Asia/Kolkata") used to evaluate opening hours,
+  // nursing shifts and on-call windows. Defaults to server-local time.
+  timezone?: string;
   verification?: VerificationEvent[];
   calendar?: { refreshToken: string; availability: string[]; coordination?: string };
+  // Test-fixture metadata. Synthetic orgs created by automated test runs are
+  // tagged so `pnpm test:cleanup` can delete exactly one run's records without
+  // touching demonstration or production hospitals.
+  isSynthetic?: boolean;
+  isTestFixture?: boolean;
+  testRunId?: string;
+  createdBy?: string;
 }
 
 export const DATA = process.env.DATA_DIR || path.join(process.cwd(), "data");
@@ -82,7 +92,9 @@ async function saveOrgJson(org: Org): Promise<void> {
 interface OrgRow {
   id: string; name: string; legal_name: string; registration_no: string;
   city: string; domain: string; status: Org["status"]; services: string[];
-  partners: string[]; created_at: Date;
+  partners: string[]; created_at: Date; timezone: string | null;
+  is_synthetic: boolean | null; is_test_fixture: boolean | null;
+  test_run_id: string | null; created_by: string | null;
 }
 
 async function orgsPg(): Promise<Record<string, Org>> {
@@ -112,6 +124,11 @@ async function orgsPg(): Promise<Record<string, Org>> {
       partners: r.partners ?? [],
       members: {},
       createdAt: r.created_at ? new Date(r.created_at).getTime() : undefined,
+      timezone: r.timezone ?? undefined,
+      isSynthetic: r.is_synthetic ?? undefined,
+      isTestFixture: r.is_test_fixture ?? undefined,
+      testRunId: r.test_run_id ?? undefined,
+      createdBy: r.created_by ?? undefined,
     };
   }
   for (const m of memberRows) {
@@ -145,13 +162,16 @@ async function saveOrgPg(org: Org): Promise<void> {
   const o = normalize(org);
   await tx(async query => {
     await query(
-      `INSERT INTO organisations (id, name, legal_name, registration_no, city, domain, status, services, partners, created_at)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+      `INSERT INTO organisations (id, name, legal_name, registration_no, city, domain, status, services, partners, created_at, timezone, is_synthetic, is_test_fixture, test_run_id, created_by)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
        ON CONFLICT (id) DO UPDATE SET name=$2, legal_name=$3, registration_no=$4, city=$5, domain=$6,
-         status=$7, services=$8, partners=$9`,
+         status=$7, services=$8, partners=$9, timezone=$11, is_synthetic=$12, is_test_fixture=$13,
+         test_run_id=$14, created_by=$15`,
       [
         o.id, o.name, o.legalName, o.registrationNo, o.city, o.domain, o.status,
         o.services ?? [], o.partners ?? [], o.createdAt ? new Date(o.createdAt) : new Date(),
+        o.timezone ?? null,
+        o.isSynthetic ?? false, o.isTestFixture ?? false, o.testRunId ?? null, o.createdBy ?? null,
       ],
     );
     await query("DELETE FROM members WHERE org_id = $1", [o.id]);

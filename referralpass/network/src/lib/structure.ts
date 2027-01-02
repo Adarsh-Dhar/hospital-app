@@ -385,6 +385,18 @@ const defaultMode = (kind: string): ResourceMode =>
 const cleanCapabilities = (v: unknown): string[] =>
   [...new Set((Array.isArray(v) ? v : []).map(String))].filter(isCapabilityCode);
 
+// Buffer minutes must be non-negative integers; absent/invalid clears them.
+const cleanBuffer = (v: unknown): number | undefined => {
+  const n = Number(v);
+  return Number.isInteger(n) && n >= 0 && n <= 24 * 60 ? n : undefined;
+};
+
+const cleanClosedDays = (v: unknown): number[] | undefined => {
+  if (!Array.isArray(v)) return undefined;
+  const days = [...new Set(v.map(Number).filter(d => Number.isInteger(d) && d >= 0 && d <= 6))];
+  return days.length ? days : undefined;
+};
+
 export function addResource(
   data: StructureStoreData,
   input: {
@@ -397,6 +409,10 @@ export function addResource(
     capabilities?: string[];
     quantity?: number;
     hours?: unknown;
+    prepBufferMin?: unknown;
+    cleanBufferMin?: unknown;
+    turnoverBufferMin?: unknown;
+    closedDays?: unknown;
     revision?: number;
   },
 ): Resource {
@@ -426,6 +442,10 @@ export function addResource(
     capabilities: cleanCapabilities(input.capabilities),
     quantity: mode === "quantity" ? quantity : undefined,
     hours: cleanHours(input.hours),
+    prepBufferMin: cleanBuffer(input.prepBufferMin),
+    cleanBufferMin: cleanBuffer(input.cleanBufferMin),
+    turnoverBufferMin: cleanBuffer(input.turnoverBufferMin),
+    closedDays: cleanClosedDays(input.closedDays),
   };
   (s.resources ??= []).push(r);
   bump(data, s);
@@ -445,6 +465,10 @@ export function updateResource(
     capabilities?: string[];
     quantity?: number;
     hours?: unknown;
+    prepBufferMin?: unknown;
+    cleanBufferMin?: unknown;
+    turnoverBufferMin?: unknown;
+    closedDays?: unknown;
     active?: boolean;
     revision?: number;
   },
@@ -483,6 +507,10 @@ export function updateResource(
     r.quantity = patch.quantity;
   }
   if (patch.hours !== undefined) r.hours = cleanHours(patch.hours);
+  if (patch.prepBufferMin !== undefined) r.prepBufferMin = cleanBuffer(patch.prepBufferMin);
+  if (patch.cleanBufferMin !== undefined) r.cleanBufferMin = cleanBuffer(patch.cleanBufferMin);
+  if (patch.turnoverBufferMin !== undefined) r.turnoverBufferMin = cleanBuffer(patch.turnoverBufferMin);
+  if (patch.closedDays !== undefined) r.closedDays = cleanClosedDays(patch.closedDays);
   if (patch.active !== undefined) r.active = Boolean(patch.active);
   bump(data, s);
   return r;

@@ -70,6 +70,17 @@ export interface CreateAgentOptions {
   name: string;
   port: number;
   init?: Partial<AgentState>;
+  // Preloaded state (e.g. from a database). When given it replaces both the
+  // state.json file and `init`; pair it with `onSave` for durable persistence.
+  state?: AgentState;
+  // Called on every save() instead of writing state.json. Implementations
+  // should persist asynchronously; the in-memory state remains authoritative
+  // for the process lifetime.
+  onSave?: (state: AgentState) => void;
+  // Called for every inbound signed message that passes verification, before
+  // dispatch. Used to mirror the message inbox into durable storage; the
+  // receiver's nonce check remains the replay guard.
+  onMessage?: (msg: SignedMessage) => void;
   manifest: AgentManifest;
   env?: NodeJS.ProcessEnv;
 }
@@ -100,16 +111,20 @@ export function createAgent(opts: CreateAgentOptions): AgentContext {
   }
   const publicKey = crypto.createPublicKey(key).export({ type: "spki", format: "pem" }).toString();
 
-  const state = (fs.existsSync(sf)
-    ? JSON.parse(fs.readFileSync(sf, "utf8"))
-    : { transfers: {}, audit: [], seen: {}, ...opts.init }) as AgentState;
+  const state = (opts.state
+    ?? (fs.existsSync(sf)
+      ? JSON.parse(fs.readFileSync(sf, "utf8"))
+      : { transfers: {}, audit: [], seen: {}, ...opts.init })) as AgentState;
   state.transfers ??= {};
   state.audit ??= [];
   state.seen ??= {};
 
   const url = env.PUBLIC_URL || `http://localhost:${opts.port}`;
 
-  const save = () => fs.writeFileSync(sf, JSON.stringify(state, null, 1));
+  const save = () => {
+    if (opts.onSave) opts.onSave(state);
+    else fs.writeFileSync(sf, JSON.stringify(state, null, 1));
+  };
   const hash = (e: AuditEntry) =>
     crypto.createHash("sha256").update(JSON.stringify([e.at, e.event, e.detail, e.prev])).digest("hex");
   const log = (event: string, detail: Json = {}) => {
@@ -135,14 +150,25 @@ export function createAgent(opts: CreateAgentOptions): AgentContext {
   };
 
   // Trust only allow-listed peers; the key is fetched only after the sender passes the list.
+  // Peer manifests are cached briefly: every signed message would otherwise cost an extra
+  // HTTP round-trip, which dominates latency on a loaded dev server.
+  const peerKeys = new Map<string, { publicKey: string; at: number }>();
+  const peerKey = async (peer: string): Promise<string> => {
+    const hit = peerKeys.get(peer);
+    if (hit && Date.now() - hit.at < 60e3) return hit.publicKey;
+    const man = await getJSON<{ publicKey: string }>(`${peer}/.well-known/agent.json`, { timeoutMs: 15000 });
+    peerKeys.set(peer, { publicKey: man.publicKey, at: Date.now() });
+    return man.publicKey;
+  };
   const verify = async (msg: SignedMessage, peers: string | string[]): Promise<SignedMessage> => {
     const peer = [peers].flat().find(p => p === msg.from);
     if (!peer || msg.to !== url) throw new Error("untrusted sender or wrong recipient");
-    const man = await getJSON<{ publicKey: string }>(`${peer}/.well-known/agent.json`);
+    const peerPub = await peerKey(peer);
     const { sig, ...rest } = msg;
-    const ok = crypto.verify(null, messageBytes(rest), man.publicKey, Buffer.from(sig, "base64"));
+    const ok = crypto.verify(null, messageBytes(rest), peerPub, Buffer.from(sig, "base64"));
     if (!ok) throw new Error("bad signature");
     if (Math.abs(Date.now() - msg.at) > 60000) throw new Error("message too old");
+    opts.onMessage?.(msg);
     if (!QUASI.has(msg.type)) log("message.verified", { id: msg.body.id, type: msg.type });
     return msg;
   };

@@ -12,6 +12,9 @@ import { bedCategories as catsOf, hospitalServices, nodePath, servicesAt } from 
 import { storeFor, published } from "./structure-store";
 import { codeResolver } from "./v2db";
 import { DATA, getOrg, orgUrl } from "./store";
+import { dbEnabled } from "./db";
+import { loadAgentState, persistAgentState, recordInboxMessage } from "./transferdb";
+import { putAgentKey } from "./v2db";
 import { ensureWorker } from "./worker";
 
 type Hospital = {
@@ -30,7 +33,7 @@ export async function partnerReceivers(orgId: string): Promise<ReceiverInfo[]> {
   return Promise.all(
     org.partners.map(async url => {
       const m = await fetch(`${url}/.well-known/agent.json`, {
-        signal: AbortSignal.timeout(5000),
+        signal: AbortSignal.timeout(15000),
       })
         .then(r => (r.ok ? r.json() : null))
         .catch(() => null);
@@ -63,10 +66,18 @@ export async function hospital(orgId: string, opts: { allowPending?: boolean } =
   ensureWorker();
   let h = cache.get(orgId);
   if (!h) {
+    // With Postgres configured the transfer ledger/audit/nonces live there;
+    // state.json remains the fallback for DATABASE_URL-less development.
+    const persisted = dbEnabled() ? await loadAgentState(orgId) : null;
     const agent = createAgent({
       dir: process.cwd(),
       name: org.name,
       port: 4003,
+      state: persisted ?? undefined,
+      onSave: dbEnabled() ? (s) => { void persistAgentState(orgId, s); } : undefined,
+      onMessage: dbEnabled()
+        ? (m) => recordInboxMessage(orgId, m.nonce, String(m.body?.id ?? ""), m.type)
+        : undefined,
       env: {
         ...process.env,
         PUBLIC_URL: orgUrl(org.id),
@@ -85,6 +96,12 @@ export async function hospital(orgId: string, opts: { allowPending?: boolean } =
     const refer = createReferrer(agent, { receivers: () => partnerReceivers(orgId) });
     h = { agent, receive, refer };
     cache.set(orgId, h);
+    // Record the signing identity reference (public half only; private key
+    // material stays in key.pem / PRIVATE_KEY_PEM, never in the database).
+    if (dbEnabled()) {
+      void putAgentKey({ keyId: "ed25519-1", kind: "signing", publicKey: agent.publicKey }, orgId)
+        .catch(e => console.error(`[agent-key] ${orgId}:`, (e as Error).message));
+    }
   }
   return h;
 }

@@ -5,6 +5,9 @@
   "scripts": {
     "dev": "node scripts/start-all.js",
     "test": "node test.js",
+    "test:network": "node --env-file-if-exists=.env test-network.js",
+    "test:concurrent": "node --env-file-if-exists=.env test-concurrent.js",
+    "test:cleanup": "node --env-file-if-exists=.env network/scripts/test-cleanup.mjs",
     "typecheck": "pnpm -r typecheck",
     "lint": "pnpm -r lint",
     "build": "pnpm -r build"

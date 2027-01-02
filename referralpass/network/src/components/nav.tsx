@@ -14,6 +14,7 @@ export function HospitalNav({ orgId }: { orgId: string }) {
     ["Staff", `${base}/staff`],
     ["Partners", `${base}/partners`],
     ["Transfers", `${base}/transfers`],
+    ["Reservations", `${base}/reservations`],
     ["Calendar", `${base}/calendar`],
   ];
   return (

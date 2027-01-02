@@ -2,6 +2,7 @@ import { member } from "@/lib/auth";
 import { consentUrl, ensureCoordinationCalendar, freeBusy, listCalendars } from "@/lib/calendar";
 import { list, route } from "@/lib/http";
 import { saveOrg } from "@/lib/store";
+import { calendarConnections, putCalendarConnection, putCalendarMapping } from "@/lib/v2db";
 
 type P = { orgId: string };
 const ADMIN = ["owner", "calendar_admin"] as const;
@@ -22,6 +23,17 @@ export const POST = route<P>(async (req, { orgId }, body) => {
   if (!org.calendar) throw new Error("calendar is not connected");
   org.calendar.availability = list(body.availability);
   await saveOrg(org);
+  // Mirror calendar selections into the mappings store (one row per chosen
+  // calendar, target = this hospital's availability pool).
+  const conn = (await calendarConnections(orgId)).find(c => c.id === "google");
+  if (conn) {
+    for (const calId of org.calendar.availability) {
+      await putCalendarMapping({ connectionId: conn.id, calendarId: calId, targetKind: "availability", targetId: orgId }, orgId);
+    }
+  }
   await ensureCoordinationCalendar(org);
+  if (conn && org.calendar.coordination) {
+    await putCalendarConnection({ ...conn, calendars: org.calendar.availability, coordinationId: org.calendar.coordination }, orgId);
+  }
   return { ok: true };
 });

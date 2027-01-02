@@ -18,6 +18,9 @@ export interface Transfer extends Json {
   // Capability codes the referrer requires the destination to satisfy
   // (protocol schema 2+). Unknown codes make the request not_possible.
   requires?: string[];
+  // Optional reserved window for session-mode resources (theatre slot,
+  // imaging appointment). Epoch milliseconds; endAt must exceed startAt.
+  window?: { startAt: number; endAt: number };
   status: string;
   reason?: string;
   warning?: string;
@@ -48,16 +51,21 @@ export interface ReserveResult {
 export interface CapacityProvider {
   accepts(bed: string, service: string): Promise<boolean> | boolean;
   state(t: Transfer): Promise<CapacityState> | CapacityState;
-  reserve(t: Transfer, choice?: string): Promise<ReserveResult> | ReserveResult;
-  arrive(t: Transfer): Promise<void> | void;
+  // `by` is the authenticated staff identity (session email) that triggered
+  // the commit — never client- or model-supplied. Providers record it on the
+  // reservation for audit.
+  reserve(t: Transfer, choice?: string, by?: string): Promise<ReserveResult> | ReserveResult;
+  arrive(t: Transfer, by?: string): Promise<void> | void;
   summary(): Promise<unknown> | unknown;
   // Advisory: units that could take this request, for staff scoping.
   matchUnits?(t: Transfer): Promise<string[]> | string[];
   // Human-readable reason when accepts() fails (shown to the referrer).
   explain?(t: Transfer): Promise<string> | string;
   // Release any commitments held for this transfer. Called when the transfer
-  // leaves the holding states (cancel, revoke, arrive, handover).
-  release?(t: Transfer, event: string): Promise<void> | void;
+  // leaves the holding states (cancel, revoke, arrive, handover). `by` is the
+  // authenticated staff identity for staff-initiated releases; peer- and
+  // system-initiated releases leave it undefined.
+  release?(t: Transfer, event: string, by?: string): Promise<void> | void;
 }
 
 export interface Capacity {
@@ -138,6 +146,18 @@ export function createReceiver(agent: AgentContext, opts: ReceiverOptions) {
 
   const missing = (t: Transfer) => ["consentRef", "report"].filter(k => !String(t[k] ?? "").trim());
 
+  // A requested resource window must be a sane forward interval no longer
+  // than a week; anything else is dropped rather than trusted.
+  function validWindow(w: unknown): { startAt: number; endAt: number } | undefined {
+    const o = w as { startAt?: unknown; endAt?: unknown } | undefined;
+    const startAt = Number(o?.startAt);
+    const endAt = Number(o?.endAt);
+    if (!Number.isFinite(startAt) || !Number.isFinite(endAt) || endAt <= startAt || endAt - startAt > 7 * 864e5) {
+      return undefined;
+    }
+    return { startAt, endAt };
+  }
+
   function getTransfer(id: string): Transfer {
     const t = agent.state.transfers[id] as Transfer | undefined;
     if (!t || t.direction === "out") throw new Error("unknown transfer");
@@ -200,6 +220,7 @@ export function createReceiver(agent: AgentContext, opts: ReceiverOptions) {
           consentRef: b.consentRef,
           report: b.report,
           requires: Array.isArray(b.requires) ? b.requires.map(String) : undefined,
+          window: validWindow(b.window),
           status: "",
           receivedAt: Date.now(),
           units: await provider.matchUnits?.({ id: String(b.id), service: String(b.service), bed: String(b.bed), requires: Array.isArray(b.requires) ? b.requires.map(String) : undefined, status: "" } as Transfer),
@@ -307,7 +328,7 @@ export function createReceiver(agent: AgentContext, opts: ReceiverOptions) {
       need(!missing(t).length, "information missing");
       need(specialistConfirmed, "specialist not confirmed");
       need((await capState(t)) === "verified", `capacity is ${await capState(t)}`);
-      const res = await provider.reserve(t, bedChoice);
+      const res = await provider.reserve(t, bedChoice, clinician);
       t.destination = res.destination;
       t.receipt = {
         requestId: id,
@@ -339,7 +360,7 @@ export function createReceiver(agent: AgentContext, opts: ReceiverOptions) {
       need(["accepted", "en_route"].includes(s), "nothing to revoke");
       t.reason = reason;
       const out = await set(t, "revoked", { clinician, reason });
-      await provider.release?.(t, "revoked");
+      await provider.release?.(t, "revoked", clinician);
       return out;
     }
     if (action === "arrive") {
@@ -348,16 +369,16 @@ export function createReceiver(agent: AgentContext, opts: ReceiverOptions) {
       if (!active && opts.provider) {
         // Acceptance lapsed: the clinician must choose a bed that is free now.
         need(bedChoice, "acceptance no longer active: choose a free bed");
-        t.destination = (await provider.reserve(t, bedChoice)).destination;
+        t.destination = (await provider.reserve(t, bedChoice, clinician)).destination;
       }
-      if (active || opts.provider) await provider.arrive(t);
+      if (active || opts.provider) await provider.arrive(t, clinician);
       const out = await set(t, "arrived", { clinician, acceptanceActive: active });
-      await provider.release?.(t, "arrived");
+      await provider.release?.(t, "arrived", clinician);
       return out;
     }
     need(action === "handover" && s === "arrived", "record arrival first");
     const out = await set(t, "handed_over", { clinician });
-    await provider.release?.(t, "handed_over");
+    await provider.release?.(t, "handed_over", clinician);
     return out;
   }
 

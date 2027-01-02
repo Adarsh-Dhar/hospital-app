@@ -12,7 +12,7 @@ export const GET = route<{ orgId: string }>(async (req, { orgId }) => {
   return {
     name: org.name, status: org.status, services: org.services, partners: org.partners,
     members: admin ? org.members : {},
-    agentUrl: orgUrl(org.id), createdAt: org.createdAt,
+    agentUrl: orgUrl(org.id), createdAt: org.createdAt, timezone: org.timezone,
     details: admin
       ? { legalName: org.legalName, registrationNo: org.registrationNo, city: org.city, domain: org.domain }
       : undefined,
@@ -62,6 +62,19 @@ export const POST = route<{ orgId: string }>(async (req, { orgId }, body) => {
         { status: "pending_verification" as const, by: actor, reason: "hospital details changed — re-verification required", at: Date.now() },
       ].slice(-50);
     }
+  }
+  // Hospital time zone: opening hours, nursing shifts and on-call windows
+  // are evaluated in this zone, not the server's.
+  if (body.timezone !== undefined) {
+    const tz = text(String(body.timezone ?? ""), "timezone");
+    if (tz) {
+      try {
+        new Intl.DateTimeFormat("en-US", { timeZone: tz });
+      } catch {
+        throw new Error(`unknown time zone: ${tz}`);
+      }
+    }
+    org.timezone = tz || undefined;
   }
   if (body.member) {
     const m = body.member as {
